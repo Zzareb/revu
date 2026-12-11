@@ -13,6 +13,14 @@
   answers (press `i`), as do `revu feedback`, `revu feedback --id` and `revu history`.
 - `.revu.toml` (and `~/.config/revu/config.toml`): `theme`, `context`, `ignore` (files never shown nor changed;
   `--no-ignore` shows them) and `accept` (files accepted in advance in the reviewer).
+- The reviewer notices files changing on disk (the agent still at work) and offers `L` to reload them, keeping your
+  decisions and comments on hunks that did not change; `revu --watch` reloads by itself.
+- Search with `/` (Enter again finds the next match); in the file list, `/` filters files and `h` hides the ones
+  already decided.
+- Side-by-side view: `s` shows the old and new lines next to each other.
+- `revu commit`: commits what is staged with a message built from the last review (`--edit`, `--dry-run`).
+- `revu export`: posts the last review on the branch's GitHub pull request, inline comments included (needs `gh`).
+- `revu clean`: deletes old backups, trash, undo data and reviews (`--keep`, `--days`, `--dry-run`).
 
 ### Fixed
 - `-U0`: accepting and rejecting zero-context hunks failed (`git apply` needs `--unidiff-zero`).

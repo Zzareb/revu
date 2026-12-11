@@ -144,3 +144,50 @@ fn selected_lines_are_decided_and_commented_on_their_own() {
     assert!(a.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).is_none());
     assert!(a.anchor.is_none());
 }
+
+const THREE_FILES: &str = "diff --git a/src/one.rs b/src/one.rs\n--- a/src/one.rs\n+++ b/src/one.rs\n@@ -1 +1 @@\n-alpha\n+ALPHA\ndiff --git a/src/two.rs b/src/two.rs\n--- a/src/two.rs\n+++ b/src/two.rs\n@@ -1 +1 @@\n-beta\n+needle here\ndiff --git a/docs/three.md b/docs/three.md\n--- a/docs/three.md\n+++ b/docs/three.md\n@@ -1 +1 @@\n-gamma\n+GAMMA\n";
+
+#[test]
+fn search_jumps_to_the_next_matching_line_across_files() {
+    let mut a = app(THREE_FILES);
+    key(&mut a, KeyCode::Char('/'));
+    typed(&mut a, "NEEDLE");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.file, 1);
+    assert_eq!(a.current_row(), revu::app::Row::Line(0, 1));
+    key(&mut a, KeyCode::Char('/'));
+    key(&mut a, KeyCode::Enter); // repeat: wraps back to the same line
+    assert_eq!((a.file, a.current_row()), (1, revu::app::Row::Line(0, 1)));
+}
+
+#[test]
+fn the_file_list_can_be_filtered_and_decided_files_hidden() {
+    let mut a = app(THREE_FILES);
+    key(&mut a, KeyCode::Tab);
+    key(&mut a, KeyCode::Char('/'));
+    typed(&mut a, "src/");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.visible_files(), vec![0, 1]);
+    let out = screen(&mut a, 100, 15);
+    assert!(out.contains("Files (2 of 3)") && !out.contains("three.md"), "{out}");
+    key(&mut a, KeyCode::Char('/'));
+    key(&mut a, KeyCode::Esc); // clears the filter
+    assert_eq!(a.visible_files().len(), 3);
+    key(&mut a, KeyCode::Char('a')); // accept src/one.rs, move on
+    key(&mut a, KeyCode::Char('h'));
+    assert_eq!(a.visible_files(), vec![1, 2]);
+}
+
+#[test]
+fn side_by_side_pairs_removed_and_added_lines() {
+    let mut a = app(TWO_CHANGES);
+    key(&mut a, KeyCode::Char('s'));
+    let out = screen(&mut a, 100, 12);
+    let row = out.lines().find(|l| l.contains("one")).unwrap();
+    assert!(row.contains("one") && row.contains("ONE"), "{out}");
+    // The cursor skips the added line drawn on its removed line's row.
+    key(&mut a, KeyCode::Char('j'));
+    assert_eq!(a.current_row(), revu::app::Row::Line(0, 0));
+    key(&mut a, KeyCode::Char('j'));
+    assert_eq!(a.current_row(), revu::app::Row::Line(0, 2));
+}

@@ -80,6 +80,19 @@ impl Review {
         c
     }
 
+    /// (accepted, rejected, pending) hunk counts of one file.
+    pub fn counts_for(&self, f: usize) -> (usize, usize, usize) {
+        let mut c = (0, 0, 0);
+        for (h, d) in self.decisions[f].iter().enumerate() {
+            match self.summary(f, h, *d) {
+                Decision::Accept => c.0 += 1,
+                Decision::Reject => c.1 += 1,
+                _ => c.2 += 1,
+            }
+        }
+        c
+    }
+
     fn summary(&self, f: usize, h: usize, d: Decision) -> Decision {
         if d != Decision::Mixed {
             return d;
