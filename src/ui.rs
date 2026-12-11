@@ -11,9 +11,25 @@ use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+/// Marks drawn in the reviewer; `icons = "ascii"` swaps them for fonts without these glyphs.
+struct Icons {
+    ok: &'static str,
+    no: &'static str,
+    todo: &'static str,
+    mixed: &'static str,
+    wrap: &'static str,
+    note: &'static str,
+}
+
+const UNICODE: Icons = Icons { ok: "✓", no: "✗", todo: "○", mixed: "◐", wrap: "↪", note: "✎" };
+const ASCII: Icons = Icons { ok: "+", no: "x", todo: "-", mixed: "~", wrap: ">", note: "*" };
+
 #[derive(Clone, Copy)]
 struct Palette {
+    /// Background painted behind everything (`Color::Reset` keeps the terminal's).
     bg: Color,
+    /// Solid background color, for text drawn on colored badges.
+    ink: Color,
     fg: Color,
     dim: Color,
     accent: Color,
@@ -23,6 +39,18 @@ struct Palette {
     del_fg: Color,
     cursor_bg: Color,
     warn: Color,
+    icons: &'static Icons,
+}
+
+impl Palette {
+    /// `c` when it is an RGB color, else the solid background, so it can be blended.
+    fn solid(&self, c: Color) -> Color {
+        if matches!(c, Color::Rgb(..)) {
+            c
+        } else {
+            self.ink
+        }
+    }
 }
 
 fn channels(c: Color) -> (f32, f32, f32) {
@@ -42,26 +70,36 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 
 fn palette(app: &App) -> Palette {
     let s = &app.hl.theme().settings;
-    let bg = s.background.map(rgb).unwrap_or(Color::Rgb(30, 32, 38));
-    let fg = s.foreground.map(rgb).unwrap_or(Color::Rgb(220, 220, 220));
-    let (r, g, b) = channels(bg);
+    let c = &app.colors;
+    let solid = |o: Option<Color>| o.filter(|c| matches!(c, Color::Rgb(..)));
+    let theme_bg = s.background.map(rgb).unwrap_or(Color::Rgb(30, 32, 38));
+    // Blends need RGB: with a non-RGB background ("terminal", a palette color) keep the theme's for them.
+    let base = solid(c.background).unwrap_or(theme_bg);
+    let fg = c.foreground.unwrap_or_else(|| s.foreground.map(rgb).unwrap_or(Color::Rgb(220, 220, 220)));
+    let (r, g, b) = channels(base);
     let light = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0 > 0.5;
     let (add, del, accent, warn) = if light {
         (Color::Rgb(26, 127, 55), Color::Rgb(207, 34, 46), Color::Rgb(9, 105, 218), Color::Rgb(154, 103, 0))
     } else {
         (Color::Rgb(87, 200, 120), Color::Rgb(240, 98, 98), Color::Rgb(97, 175, 239), Color::Rgb(229, 192, 123))
     };
+    let add = c.added.unwrap_or(add);
+    let del = c.removed.unwrap_or(del);
+    let accent = c.accent.unwrap_or(accent);
+    let blend = |a: Color, t: f32| if matches!(a, Color::Rgb(..)) { mix(base, a, t) } else { base };
     Palette {
-        bg,
+        bg: c.background.unwrap_or(base),
+        ink: base,
         fg,
-        dim: mix(fg, bg, 0.5),
+        dim: c.dim.unwrap_or_else(|| if matches!(fg, Color::Rgb(..)) { mix(fg, base, 0.5) } else { Color::DarkGray }),
         accent,
-        add_bg: mix(bg, add, 0.16),
-        del_bg: mix(bg, del, 0.16),
+        add_bg: c.added_bg.unwrap_or_else(|| blend(add, 0.16)),
+        del_bg: c.removed_bg.unwrap_or_else(|| blend(del, 0.16)),
         add_fg: add,
         del_fg: del,
-        cursor_bg: mix(bg, accent, 0.28),
-        warn,
+        cursor_bg: c.cursor.unwrap_or_else(|| blend(accent, 0.28)),
+        warn: c.warning.unwrap_or(warn),
+        icons: if app.icons == crate::config::Icons::Ascii { &ASCII } else { &UNICODE },
     }
 }
 
@@ -122,28 +160,28 @@ fn top_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
     let total = a + r + p;
     let repo = app.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut spans = vec![
-        Span::styled(" revu ", Style::new().fg(pal.bg).bg(pal.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(" revu ", Style::new().fg(pal.ink).bg(pal.accent).add_modifier(Modifier::BOLD)),
         Span::styled(format!(" {repo} "), Style::new().fg(pal.fg).add_modifier(Modifier::BOLD)),
     ];
     if let Some(b) = &app.review.base {
         spans.push(Span::styled(
             format!(" {} vs {} ", b.branch, b.name),
-            Style::new().fg(pal.bg).bg(pal.warn).add_modifier(Modifier::BOLD),
+            Style::new().fg(pal.ink).bg(pal.warn).add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::raw(" "));
     }
     if !app.can_apply {
-        spans.push(Span::styled(" review-only ", Style::new().fg(pal.bg).bg(pal.warn)));
+        spans.push(Span::styled(" review-only ", Style::new().fg(pal.ink).bg(pal.warn)));
         spans.push(Span::raw(" "));
     }
     if app.stale {
-        spans.push(Span::styled(" changed on disk · L reload ", Style::new().fg(pal.bg).bg(pal.del_fg)));
+        spans.push(Span::styled(" changed on disk · L reload ", Style::new().fg(pal.ink).bg(pal.del_fg)));
         spans.push(Span::raw(" "));
     }
     spans.extend([
-        Span::styled(format!(" ✓ {a} "), Style::new().fg(pal.add_fg)),
-        Span::styled(format!(" ✗ {r} "), Style::new().fg(pal.del_fg)),
-        Span::styled(format!(" ○ {p} "), Style::new().fg(pal.dim)),
+        Span::styled(format!(" {} {a} ", pal.icons.ok), Style::new().fg(pal.add_fg)),
+        Span::styled(format!(" {} {r} ", pal.icons.no), Style::new().fg(pal.del_fg)),
+        Span::styled(format!(" {} {p} ", pal.icons.todo), Style::new().fg(pal.dim)),
         Span::styled(format!("  {}/{} reviewed", a + r, total), Style::new().fg(pal.dim)),
     ]);
     f.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -159,10 +197,10 @@ fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
         .map(|&i| (i, &app.review.files[i]))
         .map(|(i, file)| {
             let (icon, color) = match app.review.file_status(i) {
-                FileStatus::Accepted => ("✓", pal.add_fg),
-                FileStatus::Rejected => ("✗", pal.del_fg),
-                FileStatus::Mixed => ("◐", pal.warn),
-                FileStatus::Pending => ("○", pal.dim),
+                FileStatus::Accepted => (pal.icons.ok, pal.add_fg),
+                FileStatus::Rejected => (pal.icons.no, pal.del_fg),
+                FileStatus::Mixed => (pal.icons.mixed, pal.warn),
+                FileStatus::Pending => (pal.icons.todo, pal.dim),
             };
             let counts = if file.kind == FileKind::Binary || file.hunks[0].synthetic {
                 format!(" {}", file.kind.label())
@@ -201,16 +239,21 @@ fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
 
 fn badge(pal: Palette, d: Decision) -> Span<'static> {
     match d {
-        Decision::Pending => Span::styled(" ○ PENDING ", Style::new().fg(pal.bg).bg(pal.dim)),
-        Decision::Accept => {
-            Span::styled(" ✓ ACCEPTED ", Style::new().fg(pal.bg).bg(pal.add_fg).add_modifier(Modifier::BOLD))
+        Decision::Pending => {
+            Span::styled(format!(" {} PENDING ", pal.icons.todo), Style::new().fg(pal.ink).bg(pal.dim))
         }
-        Decision::Reject => {
-            Span::styled(" ✗ REJECTED ", Style::new().fg(pal.bg).bg(pal.del_fg).add_modifier(Modifier::BOLD))
-        }
-        Decision::Mixed => {
-            Span::styled(" ◐ BY LINE ", Style::new().fg(pal.bg).bg(pal.warn).add_modifier(Modifier::BOLD))
-        }
+        Decision::Accept => Span::styled(
+            format!(" {} ACCEPTED ", pal.icons.ok),
+            Style::new().fg(pal.ink).bg(pal.add_fg).add_modifier(Modifier::BOLD),
+        ),
+        Decision::Reject => Span::styled(
+            format!(" {} REJECTED ", pal.icons.no),
+            Style::new().fg(pal.ink).bg(pal.del_fg).add_modifier(Modifier::BOLD),
+        ),
+        Decision::Mixed => Span::styled(
+            format!(" {} BY LINE ", pal.icons.mixed),
+            Style::new().fg(pal.ink).bg(pal.warn).add_modifier(Modifier::BOLD),
+        ),
     }
 }
 
@@ -223,7 +266,7 @@ fn header_line(
     cursor: bool,
     width: usize,
 ) -> Line<'static> {
-    let bg = if cursor { pal.cursor_bg } else { mix(pal.bg, pal.accent, 0.08) };
+    let bg = if cursor { pal.cursor_bg } else { mix(pal.ink, pal.accent, 0.08) };
     let b = badge(pal, d);
     let mut used = b.content.width();
     let mut spans = vec![b];
@@ -258,23 +301,23 @@ fn code_line(
         LineKind::NoNewline => ("\\", pal.bg, pal.dim),
     };
     let bg = if cursor {
-        mix(base_bg, pal.cursor_bg, 0.7)
+        mix(pal.solid(base_bg), pal.cursor_bg, 0.7)
     } else if selected {
-        mix(base_bg, pal.cursor_bg, 0.45)
+        mix(pal.solid(base_bg), pal.cursor_bg, 0.45)
     } else {
         base_bg
     };
     let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
     // In a hunk decided line by line, each changed line shows its own decision.
     let mark = match (by_line, dl.kind, d) {
-        (true, LineKind::Add | LineKind::Del, Decision::Accept) => "✓",
-        (true, LineKind::Add | LineKind::Del, Decision::Reject) => "✗",
-        (true, LineKind::Add | LineKind::Del, _) => "○",
+        (true, LineKind::Add | LineKind::Del, Decision::Accept) => pal.icons.ok,
+        (true, LineKind::Add | LineKind::Del, Decision::Reject) => pal.icons.no,
+        (true, LineKind::Add | LineKind::Del, _) => pal.icons.todo,
         _ => " ",
     };
     let gutter = format!("{:>5} {:>5}{mark}", num(dl.old_no), num(dl.new_no));
     let gstyle = if cursor {
-        Style::new().fg(pal.bg).bg(pal.accent).add_modifier(Modifier::BOLD)
+        Style::new().fg(pal.ink).bg(pal.accent).add_modifier(Modifier::BOLD)
     } else {
         Style::new().fg(pal.dim).bg(pal.bg)
     };
@@ -288,7 +331,7 @@ fn code_line(
     let room = width.saturating_sub(lead).max(1);
     for (color, text) in spans {
         // Rejected changes fade out so the remaining diff stands out.
-        let fg = if d == Decision::Reject { mix(*color, bg, 0.55) } else { *color };
+        let fg = if d == Decision::Reject { mix(*color, pal.solid(bg), 0.55) } else { *color };
         let mut st = Style::new().fg(fg).bg(bg);
         if dl.kind == LineKind::NoNewline {
             st = st.fg(pal.dim).add_modifier(Modifier::ITALIC);
@@ -299,7 +342,7 @@ fn code_line(
                 pad(&mut out, used, width, bg);
                 lines.push(Line::from(std::mem::take(&mut out)));
                 out.push(Span::styled(" ".repeat(gutter.width()), Style::new().bg(pal.bg)));
-                out.push(Span::styled("↪ ", Style::new().fg(pal.dim).bg(bg)));
+                out.push(Span::styled(format!("{} ", pal.icons.wrap), Style::new().fg(pal.dim).bg(bg)));
                 used = lead;
             }
             let (t, w) = fit(rest, width.saturating_sub(used).min(room));
@@ -338,7 +381,7 @@ fn split_line(
         let mut used = 0;
         match side {
             None => {
-                let bg = mix(pal.bg, pal.fg, 0.03);
+                let bg = mix(pal.ink, pal.solid(pal.fg), 0.03);
                 pad(&mut out, 0, w, bg);
                 continue;
             }
@@ -349,22 +392,22 @@ fn split_line(
                     _ => pal.bg,
                 };
                 let bg = if cursor {
-                    mix(base_bg, pal.cursor_bg, 0.7)
+                    mix(pal.solid(base_bg), pal.cursor_bg, 0.7)
                 } else if selected {
-                    mix(base_bg, pal.cursor_bg, 0.45)
+                    mix(pal.solid(base_bg), pal.cursor_bg, 0.45)
                 } else {
                     base_bg
                 };
                 let n = if i == 0 { dl.old_no } else { dl.new_no };
                 let mark = match (by_line, dl.kind, d) {
-                    (true, LineKind::Add | LineKind::Del, Decision::Accept) => "✓",
-                    (true, LineKind::Add | LineKind::Del, Decision::Reject) => "✗",
-                    (true, LineKind::Add | LineKind::Del, _) => "○",
+                    (true, LineKind::Add | LineKind::Del, Decision::Accept) => pal.icons.ok,
+                    (true, LineKind::Add | LineKind::Del, Decision::Reject) => pal.icons.no,
+                    (true, LineKind::Add | LineKind::Del, _) => pal.icons.todo,
                     _ => " ",
                 };
                 let gutter = format!("{:>5}{mark}", n.map(|n| n.to_string()).unwrap_or_default());
                 let gstyle = if cursor {
-                    Style::new().fg(pal.bg).bg(pal.accent).add_modifier(Modifier::BOLD)
+                    Style::new().fg(pal.ink).bg(pal.accent).add_modifier(Modifier::BOLD)
                 } else {
                     Style::new().fg(pal.dim).bg(pal.bg)
                 };
@@ -372,7 +415,7 @@ fn split_line(
                 out.push(Span::styled(gutter, gstyle));
                 out.push(Span::styled(" ", Style::new().bg(bg)));
                 for (color, text) in spans {
-                    let fg = if d == Decision::Reject { mix(*color, bg, 0.55) } else { *color };
+                    let fg = if d == Decision::Reject { mix(*color, pal.solid(bg), 0.55) } else { *color };
                     let (t, tw) = fit(text, w.saturating_sub(used));
                     if t.is_empty() {
                         break;
@@ -388,7 +431,7 @@ fn split_line(
 }
 
 fn comment_lines(pal: Palette, text: &str, width: usize) -> Vec<Line<'static>> {
-    let prefix = "            ✎ ";
+    let prefix = format!("            {} ", pal.icons.note);
     let room = width.saturating_sub(prefix.width()).max(1);
     let mut lines = Vec::new();
     let mut rest = text;
@@ -553,10 +596,10 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
         },
         Mode::Comment(_) | Mode::Note | Mode::Search | Mode::Filter => {
             let (icon, target, hint) = match &app.mode {
-                Mode::Comment(k) => ("✎", app.comment_target_label(*k), "  Enter save · Esc cancel"),
+                Mode::Comment(k) => (pal.icons.note, app.comment_target_label(*k), "  Enter save · Esc cancel"),
                 Mode::Search => ("/", "search lines".to_string(), "  Enter find · Esc cancel"),
                 Mode::Filter => ("/", "filter files".to_string(), "  Enter apply · Esc clear"),
-                _ => ("✎", "overall note".to_string(), "  Enter save · Esc cancel"),
+                _ => (pal.icons.note, "overall note".to_string(), "  Enter save · Esc cancel"),
             };
             let prefix = format!(" {icon} {target} › ");
             let room = (area.width as usize).saturating_sub(prefix.width() + hint.width() + 1);
@@ -564,7 +607,7 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
             let (before, after) = app.input.split_at(app.caret);
             let shown_before = fit_left(before, room.saturating_sub(after.width().min(room / 2) + 1));
             let (shown_after, _) = fit(after, room.saturating_sub(shown_before.width() + 1));
-            let caret_style = Style::new().fg(pal.bg).bg(pal.accent);
+            let caret_style = Style::new().fg(pal.ink).bg(pal.accent);
             let mut after_chars = shown_after.chars();
             let (at, rest) = match after_chars.next() {
                 Some(c) => (c.to_string(), after_chars.collect::<String>()),
@@ -591,7 +634,7 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
         ]),
         Mode::Help | Mode::Replies => Line::from(Span::styled(" press any key to close", Style::new().fg(pal.dim))),
     };
-    f.render_widget(Paragraph::new(line).style(Style::new().bg(mix(pal.bg, pal.fg, 0.06))), area);
+    f.render_widget(Paragraph::new(line).style(Style::new().bg(mix(pal.ink, pal.solid(pal.fg), 0.06))), area);
 }
 
 fn replies(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
@@ -620,7 +663,7 @@ fn replies(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
     let block = Block::bordered()
         .title(format!(" Agent replies to review {id} "))
         .border_style(Style::new().fg(pal.accent))
-        .style(Style::new().bg(mix(pal.bg, pal.fg, 0.05)));
+        .style(Style::new().bg(mix(pal.ink, pal.solid(pal.fg), 0.05)));
     f.render_widget(Clear, rect);
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
@@ -671,7 +714,7 @@ fn help(f: &mut Frame, pal: Palette, area: Rect) {
     let block = Block::bordered()
         .title(" revu keys ")
         .border_style(Style::new().fg(pal.accent))
-        .style(Style::new().bg(mix(pal.bg, pal.fg, 0.05)));
+        .style(Style::new().bg(mix(pal.ink, pal.solid(pal.fg), 0.05)));
     f.render_widget(Clear, rect);
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
