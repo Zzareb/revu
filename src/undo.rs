@@ -86,7 +86,11 @@ pub fn list(root: &Path) -> Result<Vec<Entry>> {
         let p = e?.path();
         if p.extension().and_then(|x| x.to_str()) == Some("json") {
             let s = fs::read_to_string(&p)?;
-            out.push(serde_json::from_str::<Entry>(&s).with_context(|| format!("reading {}", p.display()))?);
+            let e = serde_json::from_str::<Entry>(&s).with_context(|| format!("reading {}", p.display()))?;
+            // Only entries revu wrote: the id names refs and files.
+            if state::valid_id(&e.id) && p.file_stem().is_some_and(|s| s == e.id.as_str()) {
+                out.push(e);
+            }
         }
     }
     out.sort_by(|a, b| b.id.cmp(&a.id));
@@ -111,6 +115,9 @@ pub fn undo(root: &Path, force: bool) -> Result<Undone> {
     let Some(mut e) = list(root)?.into_iter().find(|e| !e.undone) else {
         bail!("nothing to undo: revu has not changed this repository (or everything was undone)");
     };
+    if let Some(p) = e.paths.iter().find(|p| !state::safe_path(p)) {
+        bail!("{}: refusing to undo, the path {p:?} is outside the repository", e.id);
+    }
     let moved = stamp::changed_paths(root, &e.after);
     if !moved.is_empty() && !force {
         bail!(

@@ -104,6 +104,13 @@ install_prebuilt() {
   want="$(awk '{print $1}' "$tmp/$name.tar.gz.sha256")"
   have="$(sha256 "$tmp/$name.tar.gz")"
   [ -n "$want" ] && [ "$want" = "$have" ] || die "checksum mismatch for $name.tar.gz (expected $want, got $have)"
+  # The checksum comes from the same place as the archive; the attestation proves
+  # GitHub Actions built it from this repository. Checked when gh is signed in.
+  if [ -z "${REVU_RELEASES:-}" ] && command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
+    gh attestation verify "$tmp/$name.tar.gz" --repo "$REPO" >/dev/null 2>&1 \
+      || die "$name.tar.gz has no valid build attestation from $REPO; not installing it"
+    say "Build attestation verified"
+  fi
   tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
   mkdir -p "$BIN_DIR"
   install -m 755 "$tmp/$name/revu" "$BIN_DIR/revu"
