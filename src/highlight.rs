@@ -198,3 +198,54 @@ impl Highlighter {
             .collect()
     }
 }
+
+/// For each line of `h`, the part (char range of its displayed text) that differs
+/// from its counterpart: in a run of removed lines followed by added lines, the
+/// n-th removed line pairs with the n-th added one. `None` for unpaired lines and
+/// for pairs with nothing in common, where the whole line is the change.
+pub fn changed_parts(h: &crate::diff::Hunk) -> Vec<Option<(usize, usize)>> {
+    let mut out = vec![None; h.lines.len()];
+    let mut i = 0;
+    while i < h.lines.len() {
+        let dels = h.lines[i..].iter().take_while(|l| l.kind == LineKind::Del).count();
+        let adds = h.lines[i + dels..].iter().take_while(|l| l.kind == LineKind::Add).count();
+        if dels == 0 || adds == 0 {
+            i += dels.max(1);
+            continue;
+        }
+        for k in 0..dels.min(adds) {
+            let a: Vec<char> = display_text(&h.lines[i + k].text).chars().collect();
+            let b: Vec<char> = display_text(&h.lines[i + dels + k].text).chars().collect();
+            let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+            let max_suf = a.len().min(b.len()) - pre;
+            let suf = a.iter().rev().zip(b.iter().rev()).take(max_suf).take_while(|(x, y)| x == y).count();
+            // Only worth marking when the lines share a real part.
+            if pre + suf >= 3 {
+                out[i + k] = Some((pre, a.len() - suf));
+                out[i + dels + k] = Some((pre, b.len() - suf));
+            }
+        }
+        i += dels + adds;
+    }
+    out
+}
+
+/// `spans` cut where `part` starts and ends, each piece flagged when inside it.
+pub fn split_spans(spans: &Spans, part: Option<(usize, usize)>) -> Vec<(Color, String, bool)> {
+    let Some((from, to)) = part else {
+        return spans.iter().map(|(c, t)| (*c, t.clone(), false)).collect();
+    };
+    let mut out: Vec<(Color, String, bool)> = Vec::new();
+    let mut pos = 0;
+    for (c, t) in spans {
+        for ch in t.chars() {
+            let inside = (from..to).contains(&pos);
+            match out.last_mut() {
+                Some((lc, lt, li)) if *lc == *c && *li == inside => lt.push(ch),
+                _ => out.push((*c, ch.to_string(), inside)),
+            }
+            pos += 1;
+        }
+    }
+    out
+}
