@@ -50,8 +50,15 @@ fn comments_block(s: &mut String, r: &Review, fi: usize, hi: usize) -> bool {
         .comments
         .range((fi, hi, Some(0))..=(fi, hi, Some(usize::MAX)))
         .filter_map(|(&(_, _, li), c)| {
-            let l = &h.lines[li?];
-            Some(format!("- {}{} — {c}", line_label(l), snippet(&l.text)))
+            let end = li?;
+            let l = &h.lines[end];
+            Some(match r.ranges.get(&(fi, hi, li)) {
+                Some(&start) => {
+                    let first = &h.lines[start];
+                    format!("- {} to {}{} — {c}", line_label(first), line_label(l), snippet(&first.text))
+                }
+                None => format!("- {}{} — {c}", line_label(l), snippet(&l.text)),
+            })
         })
         .collect();
     if !line_comments.is_empty() {
@@ -62,12 +69,30 @@ fn comments_block(s: &mut String, r: &Review, fi: usize, hi: usize) -> bool {
     any
 }
 
-fn diff_block(s: &mut String, f: &FileDiff, hi: usize) {
+/// The hunk's diff. For a hunk decided line by line, only the rejected lines
+/// show as changes; the rest is context.
+fn diff_block(s: &mut String, r: &Review, fi: usize, hi: usize) {
+    let f = &r.files[fi];
     let h = &f.hunks[hi];
     if h.synthetic {
         return;
     }
-    let _ = writeln!(s, "````diff\n{}````\n", h.raw);
+    let text = if r.decisions[fi][hi] == Decision::Mixed {
+        let sel = r.line_decisions(fi, hi).iter().map(|d| *d == Decision::Reject).collect();
+        let patch = f.partial_patch(&[(hi, sel)], true);
+        String::from_utf8_lossy(&patch[f.header_bytes.len()..]).into_owned()
+    } else {
+        h.raw.clone()
+    };
+    let fence = fence_for(&text);
+    let _ = writeln!(s, "{fence}diff\n{text}{fence}\n");
+}
+
+/// A code fence longer than any run of backticks in `text`, so code that
+/// contains fences cannot end the block early.
+fn fence_for(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(longest.max(3) + 1)
 }
 
 /// Appended when some files could not be applied: the decisions above are
@@ -85,6 +110,13 @@ pub fn not_applied(paths: &[String]) -> String {
 }
 
 pub fn render(r: &Review, applied: bool) -> String {
+    render_items(r, applied).0
+}
+
+/// The feedback markdown, and a title for each numbered item (the overall
+/// note, each rejected change, each comment on a kept change) so the agent can
+/// answer them one by one with `revu reply <n>`.
+pub fn render_items(r: &Review, applied: bool) -> (String, Vec<String>) {
     let (a, rj, p) = r.counts();
     let mut s = String::new();
     let _ = writeln!(s, "# Code review feedback\n");
@@ -120,8 +152,10 @@ pub fn render(r: &Review, applied: bool) -> String {
          instead of reapplying the same change.\n\n",
     );
 
+    let mut items: Vec<String> = Vec::new();
     if !r.note.trim().is_empty() {
-        let _ = writeln!(s, "## Overall note\n\n{}\n", r.note.trim());
+        items.push("Overall note".into());
+        let _ = writeln!(s, "## {}. Overall note\n\n{}\n", items.len(), r.note.trim());
     }
 
     let mut rejected = Vec::new();
@@ -130,16 +164,17 @@ pub fn render(r: &Review, applied: bool) -> String {
     for (fi, f) in r.files.iter().enumerate() {
         for hi in 0..f.hunks.len() {
             let has_comment = r.comments.range((fi, hi, None)..=(fi, hi, Some(usize::MAX))).next().is_some();
-            match r.decisions[fi][hi] {
-                Decision::Reject => rejected.push((fi, hi)),
-                d => {
-                    if has_comment {
-                        commented.push((fi, hi, d));
-                    }
-                    if d == Decision::Pending {
-                        pending.push((fi, hi));
-                    }
-                }
+            let d = r.decisions[fi][hi];
+            let lines = r.line_decisions(fi, hi);
+            if d == Decision::Reject || (d == Decision::Mixed && lines.contains(&Decision::Reject)) {
+                rejected.push((fi, hi));
+                continue;
+            }
+            if has_comment {
+                commented.push((fi, hi, d));
+            }
+            if d == Decision::Pending || (d == Decision::Mixed && lines.contains(&Decision::Pending)) {
+                pending.push((fi, hi));
             }
         }
     }
@@ -147,13 +182,16 @@ pub fn render(r: &Review, applied: bool) -> String {
     if !rejected.is_empty() {
         let verb = if applied { "reverted" } else { "rejected" };
         let _ = writeln!(s, "## Rejected changes ({verb})\n");
-        for (n, &(fi, hi)) in rejected.iter().enumerate() {
+        for &(fi, hi) in &rejected {
             let f = &r.files[fi];
-            let _ = writeln!(s, "### {}. `{}` — {}\n", n + 1, f.path, location(f, hi, applied));
+            let partly = if r.decisions[fi][hi] == Decision::Mixed { " (some lines)" } else { "" };
+            let loc = location(f, hi, applied);
+            items.push(format!("`{}` — {loc}, rejected{partly}", f.path));
+            let _ = writeln!(s, "### {}. `{}` — {loc}{partly}\n", items.len(), f.path);
             if !comments_block(&mut s, r, fi, hi) {
                 s.push_str("_No reason given._\n\n");
             }
-            diff_block(&mut s, f, hi);
+            diff_block(&mut s, r, fi, hi);
         }
     }
 
@@ -161,8 +199,14 @@ pub fn render(r: &Review, applied: bool) -> String {
         s.push_str("## Comments on kept changes\n\n");
         for &(fi, hi, d) in &commented {
             let f = &r.files[fi];
-            let state = if d == Decision::Accept { "accepted" } else { "pending" };
-            let _ = writeln!(s, "### `{}` — {} ({state})\n", f.path, location(f, hi, false));
+            let state = match d {
+                Decision::Accept => "accepted",
+                Decision::Mixed => "accepted in part",
+                _ => "pending",
+            };
+            let loc = location(f, hi, false);
+            items.push(format!("`{}` — {loc} ({state})", f.path));
+            let _ = writeln!(s, "### {}. `{}` — {loc} ({state})\n", items.len(), f.path);
             comments_block(&mut s, r, fi, hi);
         }
     }
@@ -183,13 +227,18 @@ pub fn render(r: &Review, applied: bool) -> String {
             _ => "No change requests. Everything reviewed so far was accepted.\n",
         });
     }
+    if !items.is_empty() {
+        s.push_str(
+            "\nAfter addressing an item, answer it for the reviewer with `revu reply <number> \"what you did\"`.\n",
+        );
+    }
     s.push_str(
         "\n---\n\nWhen every item is addressed, close this review by running `revu feedback --done <id>` \
          (the id is on the first line `revu feedback` prints). \
          Run `revu feedback` to see whether it is still current: if the files changed since it was \
          written it is marked stale, and line numbers may be off.\n",
     );
-    s
+    (s, items)
 }
 
 #[cfg(test)]

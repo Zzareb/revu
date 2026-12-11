@@ -223,3 +223,71 @@ fn install_script_checks_the_same_rust_version_as_cargo() {
     assert!(include_str!("../install.sh").contains(&format!("MIN_RUST=\"{msrv}\"")));
     assert!(include_str!("../.github/workflows/ci.yml").contains(&format!("rust-toolchain@{msrv}")));
 }
+
+#[test]
+fn undo_puts_back_what_accept_and_reject_changed() {
+    let tmp = repo();
+    let root = tmp.path();
+    let before_a = fs::read_to_string(root.join("a.txt")).unwrap();
+    let list = json(root, &["list", "--json"]);
+    let ids = ids(&list);
+    // Accept the first hunk, then reject the rest (new.rs goes to trash).
+    assert_eq!(revu(root, &["accept", &ids[0]]).0, 0);
+    let (code, out, _) = revu(root, &["reject", "--all"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("revu undo"), "{out}");
+    assert!(!root.join("new.rs").exists());
+    assert_eq!(revu(root, &["undo"]).0, 0);
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), before_a);
+    assert_eq!(fs::read_to_string(root.join("new.rs")).unwrap(), "fn x() {}\n");
+    assert!(git(root, &["diff", "--cached"]).contains("line TWO"), "the earlier accept stays");
+    assert_eq!(revu(root, &["undo"]).0, 0);
+    assert_eq!(git(root, &["diff", "--cached"]), "");
+    assert_eq!(git(root, &["status", "--short", "--", "new.rs"]), "?? new.rs\n");
+    assert_eq!(revu(root, &["undo"]).0, 1, "nothing left to undo");
+    let (_, out, _) = revu(root, &["undo", "--list"]);
+    assert_eq!(out.matches("undone").count(), 2, "{out}");
+}
+
+#[test]
+fn undo_refuses_to_overwrite_later_edits_without_force() {
+    let tmp = repo();
+    let root = tmp.path();
+    assert_eq!(revu(root, &["reject", "--file", "a.txt"]).0, 0);
+    fs::write(root.join("a.txt"), "edited after\n").unwrap();
+    let (code, _, err) = revu(root, &["undo"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("a.txt") && err.contains("--force"), "{err}");
+    assert_eq!(revu(root, &["undo", "--force"]).0, 0);
+    assert!(fs::read_to_string(root.join("a.txt")).unwrap().contains("line TWENTY"));
+    let trash = fs::read_dir(root.join(".revu/trash"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("undo-"))
+        .unwrap();
+    assert_eq!(fs::read_to_string(trash.path().join("a.txt")).unwrap(), "edited after\n");
+}
+
+#[test]
+fn revu_toml_ignores_files_and_sets_the_context() {
+    let tmp = repo();
+    let root = tmp.path();
+    fs::write(root.join(".revu.toml"), "context = 0\nignore = [\"*.rs\"]\n").unwrap();
+    let list = json(root, &["list", "--json"]);
+    let files: Vec<&str> = list["hunks"].as_array().unwrap().iter().map(|h| h["file"].as_str().unwrap()).collect();
+    assert!(!files.contains(&"new.rs"), "{files:?}");
+    assert!(files.contains(&".revu.toml"));
+    // Zero context: line 38's insertion is its own hunk with no context lines.
+    let a: Vec<&Value> = list["hunks"].as_array().unwrap().iter().filter(|h| h["file"] == "a.txt").collect();
+    assert_eq!(a.len(), 3);
+    assert!(a.iter().all(|h| h["old_lines"].as_u64() <= Some(1)), "{a:?}");
+    // --all never touches ignored files.
+    assert_eq!(revu(root, &["reject", "--all"]).0, 0);
+    assert!(root.join("new.rs").exists());
+    let with = json(root, &["list", "--json", "--no-ignore"]);
+    assert!(with["hunks"].as_array().unwrap().iter().any(|h| h["file"] == "new.rs"));
+    fs::write(root.join(".revu.toml"), "colour = 1\n").unwrap();
+    let (code, _, err) = revu(root, &["list"]);
+    assert_eq!(code, 1);
+    assert!(err.contains(".revu.toml"), "{err}");
+}

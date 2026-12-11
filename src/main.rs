@@ -4,6 +4,7 @@ use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPast
 use ratatui::crossterm::execute;
 use revu::app::{App, Exit};
 use revu::cli::{self, Selection};
+use revu::config::Config;
 use revu::diff::Base;
 use revu::highlight::Highlighter;
 use revu::review::{Decision, Review};
@@ -99,8 +100,12 @@ struct Cli {
     cmd: Option<Cmd>,
     /// Lines of context around changes; fewer lines split edits into more, smaller hunks.
     /// Hunk ids depend on it, so use the same value for `list` and `accept`/`reject`.
-    #[arg(short = 'U', long = "unified", default_value_t = 3, global = true)]
-    context: u32,
+    /// Default 3, or `context` in .revu.toml.
+    #[arg(short = 'U', long = "unified", global = true, value_name = "N")]
+    context: Option<u32>,
+    /// Show files that .revu.toml ignores
+    #[arg(long, global = true)]
+    no_ignore: bool,
     /// Skip untracked files
     #[arg(long, global = true)]
     no_untracked: bool,
@@ -220,6 +225,45 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Answer one item of the review: what you changed for it, or why you did not
+    ///
+    /// Items are numbered in `revu feedback` (the overall note, each rejected
+    /// change, each comment). The person sees the answers next time they run
+    /// `revu`, and in `revu history` / `revu feedback --id`.
+    #[command(
+        after_long_help = "Examples:\n  revu reply 1 \"renamed to parse_header\"\n  revu reply 3 \"kept: the caller needs it, see main.rs:40\""
+    )]
+    Reply {
+        /// Item number, from `revu feedback`
+        item: usize,
+        /// The answer
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+        /// Answer an earlier review instead of the open one
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Undo the last accept, reject or write: put its files back as they were
+    ///
+    /// Restores the working tree and the index of every file revu changed. It
+    /// refuses when one of them was edited since, unless --force (the current
+    /// content is then copied to .revu/trash/ first). Run it again to undo the
+    /// change before.
+    #[command(after_long_help = "Examples:\n  revu undo\n  revu undo --list\n  revu undo --force")]
+    Undo {
+        /// List the changes that can be undone
+        #[arg(long)]
+        list: bool,
+        /// Undo even if files were edited since (their current content goes to .revu/trash/)
+        #[arg(long)]
+        force: bool,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
     /// List every review written in this repo, and which files changed since each
     ///
     /// Each review keeps the modification time and MD5 of the files it covered,
@@ -254,6 +298,8 @@ impl Cmd {
             Cmd::Feedback { .. } => "feedback",
             Cmd::Status { .. } => "status",
             Cmd::History { .. } => "history",
+            Cmd::Reply { .. } => "reply",
+            Cmd::Undo { .. } => "undo",
             Cmd::Guide => "guide",
         }
     }
@@ -296,7 +342,7 @@ fn run() -> Result<i32> {
     let root = diff::repo_root()?;
     let conflicts = diff::unmerged(&root)?;
     if !conflicts.is_empty()
-        && !matches!(cli.cmd, Some(Cmd::Feedback { .. } | Cmd::Status { .. } | Cmd::History { .. }))
+        && !matches!(cli.cmd, Some(Cmd::Feedback { .. } | Cmd::Status { .. } | Cmd::History { .. } | Cmd::Reply { .. }))
     {
         bail!(
             "{} file(s) have unresolved merge conflicts: {}. Resolve them (or `git merge --abort`) before reviewing.",
@@ -305,7 +351,7 @@ fn run() -> Result<i32> {
         );
     }
     let base = if cli.since_review
-        && cli.cmd.as_ref().is_none_or(|c| !matches!(c, Cmd::Feedback { .. } | Cmd::History { .. }))
+        && cli.cmd.as_ref().is_none_or(|c| !matches!(c, Cmd::Feedback { .. } | Cmd::History { .. } | Cmd::Reply { .. }))
     {
         let Some(st) = state::load(&root)? else {
             bail!("--since-review: no review has been written yet. Run `revu` and press w first.");
@@ -317,10 +363,19 @@ fn run() -> Result<i32> {
     let base_args = base.as_ref().map(Base::diff_args).unwrap_or_default();
     // The snapshots compared by --since-review already hold untracked files.
     let untracked = !cli.no_untracked && !cli.since_review;
-    let load = || diff::load(&root, &base_args, untracked, cli.context);
+    let config = Config::load(&root)?;
+    let context = cli.context.or(config.context).unwrap_or(3);
+    let keep = |files: Vec<diff::FileDiff>| -> Vec<diff::FileDiff> {
+        if cli.no_ignore {
+            files
+        } else {
+            files.into_iter().filter(|f| !config.ignored(&f.path)).collect()
+        }
+    };
+    let load = || diff::load(&root, &base_args, untracked, context).map(keep);
 
     match &cli.cmd {
-        None => tui(&cli, root, base),
+        None => tui(&cli, root, base, &config, context, &keep),
         Some(Cmd::List { json, diff }) => Ok(cli::list(&load()?, *json, *diff)),
         Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json)),
         Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json, base.clone()),
@@ -332,12 +387,21 @@ fn run() -> Result<i32> {
         }
         Some(Cmd::Feedback { json, .. }) => cli::feedback(&root, *json),
         Some(Cmd::History { json }) => cli::history(&root, *json),
+        Some(Cmd::Undo { list, force, json }) => cli::undo(&root, *list, *force, *json),
+        Some(Cmd::Reply { item, text, id, json }) => cli::reply(&root, *item, &text.join(" "), id.as_deref(), *json),
         Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref(), &conflicts),
         Some(Cmd::Guide) => unreachable!(),
     }
 }
 
-fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
+fn tui(
+    cli: &Cli,
+    root: PathBuf,
+    base: Option<Base>,
+    config: &Config,
+    context: u32,
+    keep: &dyn Fn(Vec<diff::FileDiff>) -> Vec<diff::FileDiff>,
+) -> Result<i32> {
     let mut git_args = cli.tui.git_args.clone();
     if cli.tui.staged {
         git_args.insert(0, "--staged".into());
@@ -349,7 +413,7 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
     if let Some(b) = &base {
         git_args = b.diff_args();
     }
-    let files = diff::load(&root, &git_args, can_apply && !cli.no_untracked && !cli.since_review, cli.context)?;
+    let files = keep(diff::load(&root, &git_args, can_apply && !cli.no_untracked && !cli.since_review, context)?);
     if files.is_empty() {
         match &base {
             Some(b) => println!("revu: no changes on {} since {}.", b.branch, b.name),
@@ -360,18 +424,21 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
     if !std::io::stdout().is_terminal() {
         bail!("the reviewer needs an interactive terminal (agents: see `revu guide`)");
     }
-    let hl = Highlighter::new(cli.tui.theme.as_deref().unwrap_or("OneHalfDark"))?;
+    let hl = Highlighter::new(cli.tui.theme.as_deref().or(config.theme.as_deref()).unwrap_or("OneHalfDark"))?;
     let scope = format!(
         "base={} args={:?} U={} untracked={}",
         base.as_ref().map_or("-", |b| b.name.as_str()),
         cli.tui.git_args,
-        cli.context,
+        context,
         !cli.no_untracked
     ) + if cli.tui.staged { " staged" } else { "" };
     let ids = cli::hunk_ids(&files);
     let mut review = Review::new(files);
     review.base = base;
     review.stamp(&root);
+    // Files .revu.toml accepts in advance (lock files, generated code).
+    let pre: Vec<usize> = (0..review.files.len()).filter(|&i| config.auto_accepted(&review.files[i].path)).collect();
+    pre.iter().for_each(|&i| review.decide_file(i, Decision::Accept));
     let mut restored = None;
     if cli.tui.fresh {
         draft::discard(&root);
@@ -387,14 +454,30 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
         };
         app.open_review = Some(format!("{} review from {}{changed}", live.as_str(), state::ago(st.created)));
     }
+    if let Ok(Some(st)) = state::load(&app.root) {
+        if !st.replies.is_empty() {
+            let items =
+                st.items.iter().enumerate().map(|(i, t)| (t.clone(), st.replies.get(&(i + 1)).cloned())).collect();
+            app.message = Some(format!(
+                "The agent replied to {} of {} item(s) of the last review: press i to read.",
+                st.replies.len(),
+                st.items.len()
+            ));
+            app.replies = Some((st.id.clone(), items));
+        }
+    }
     if let Some((r, saved)) = restored {
         let dropped = if r.dropped > 0 { format!(", {} no longer match the code", r.dropped) } else { String::new() };
+        let replies = app.message.take().map(|m| format!(" {m}")).unwrap_or_default();
         app.message = Some(format!(
-            "Resumed your draft from {}: {} decision(s), {} comment(s){dropped}. (revu --fresh starts over)",
+            "Resumed your draft from {}: {} decision(s), {} comment(s){dropped}. (revu --fresh starts over){replies}",
             state::ago(saved),
             r.decisions,
             r.comments
         ));
+    }
+    if !pre.is_empty() && app.message.is_none() {
+        app.message = Some(format!("{} file(s) accepted in advance by {} (u to undo).", pre.len(), revu::config::FILE));
     }
     let mut last_draft = draft::capture(&app.review, &ids, &scope);
 
@@ -454,6 +537,9 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
             }
             if let Some(b) = &out.backup {
                 println!("  original diff saved: {}", rel(b));
+            }
+            if out.undo.is_some() {
+                println!("  changed your mind? revu undo");
             }
             println!("  feedback: {}", rel(&out.feedback));
             for p in &out.unstaged {

@@ -113,3 +113,34 @@ fn a_draft_comes_back_on_the_same_hunks() {
 
     assert!(draft::capture(&Review::new(parse(TWO.as_bytes())), &hunk_ids(&r.files), "s").is_none());
 }
+
+const TWO_CHANGES: &str =
+    "diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -1,3 +1,3 @@\n-one\n+ONE\n two\n-three\n+THREE\n";
+
+#[test]
+fn selected_lines_are_decided_and_commented_on_their_own() {
+    use revu::review::Decision;
+    let mut a = app(TWO_CHANGES);
+    key(&mut a, KeyCode::Char('j')); // -one
+    key(&mut a, KeyCode::Char('v'));
+    key(&mut a, KeyCode::Char('j')); // +ONE
+    key(&mut a, KeyCode::Char('r'));
+    assert_eq!(a.review.decisions[0][0], Decision::Mixed);
+    assert_eq!(a.review.line_decisions(0, 0)[..2], [Decision::Reject, Decision::Reject]);
+    let out = screen(&mut a, 90, 20);
+    assert!(out.contains("BY LINE") && out.contains('✗'), "{out}");
+    // A comment on lines 4 to 5 (-three, +THREE).
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('v'));
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('c'));
+    typed(&mut a, "both");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.review.comments.get(&(0, 0, Some(4))).map(String::as_str), Some("both"));
+    assert_eq!(a.review.ranges.get(&(0, 0, Some(4))), Some(&3));
+    // Esc clears a selection instead of quitting.
+    key(&mut a, KeyCode::Char('v'));
+    assert!(a.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).is_none());
+    assert!(a.anchor.is_none());
+}
