@@ -217,8 +217,11 @@ merge-base), so anything `main` gained since then stays out of the way. Any bran
 | `e` | open the file at this line in `$VISUAL` / `$EDITOR`, then reload |
 | `t` | cycle theme |
 | `w` | write |
-| `?` | help |
-| `q` | quit without writing |
+| `F1` / `?` | every key, by section (`j` `k` scroll it on small terminals) |
+| `q` | quit without writing (the draft is kept) |
+
+The mouse works too (click a file or a line, wheel to scroll), and `Tab` in an empty comment inserts the next of your
+`snippets`.
 
 ### After writing
 
@@ -418,7 +421,7 @@ small pty recorder. Each one is recorded with `python3 docs/demo/rec.py docs/dem
 ### Releasing
 
 Bump the version in `Cargo.toml` and `plugin/.claude-plugin/plugin.json` (a test keeps them equal), add the
-`## <version>` section to `CHANGELOG.md`, merge, then tag: `git tag v0.6.0 && git push origin v0.6.0`. The Release
+`## <version>` section to `CHANGELOG.md`, merge, then tag: `git tag v0.7.0 && git push origin v0.7.0`. The Release
 workflow checks the tag against `Cargo.toml`, builds static Linux (musl) and macOS binaries for x86_64 and arm64, and
 publishes them with their SHA-256 on a GitHub release whose notes come from the changelog.
 

@@ -1,6 +1,6 @@
 //! Rendering.
 
-use crate::app::{App, Focus, Mode, Row};
+use crate::app::{App, Focus, Mode, Row, HELP};
 use crate::diff::{DiffLine, FileKind, Hunk, LineKind};
 use crate::highlight::{rgb, Spans};
 use crate::review::{Decision, FileStatus};
@@ -161,7 +161,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     }
     bottom_bar(f, app, pal, bottom);
     if app.mode == Mode::Help {
-        help(f, pal, area);
+        help(f, app, pal, area);
     }
     if app.mode == Mode::Replies {
         replies(f, app, pal, area);
@@ -199,7 +199,7 @@ fn top_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
         Span::styled(format!(" · {}/{} seen", app.seen_counts().0, app.seen_counts().1), Style::new().fg(pal.dim)),
     ]);
     f.render_widget(Paragraph::new(Line::from(spans)), area);
-    let theme = Span::styled(format!("{}  ? help ", app.hl.name()), Style::new().fg(pal.dim));
+    let theme = Span::styled(format!("{}  F1 help ", app.hl.name()), Style::new().fg(pal.dim));
     f.render_widget(Paragraph::new(Line::from(theme)).right_aligned(), area);
 }
 
@@ -746,7 +746,8 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
             ),
             Span::styled("[y/N]", Style::new().fg(pal.accent)),
         ]),
-        Mode::Help | Mode::Replies => Line::from(Span::styled(" press any key to close", Style::new().fg(pal.dim))),
+        Mode::Help => Line::from(Span::styled(" j k scroll · any other key closes", Style::new().fg(pal.dim))),
+        Mode::Replies => Line::from(Span::styled(" press any key to close", Style::new().fg(pal.dim))),
     };
     f.render_widget(Paragraph::new(line).style(Style::new().bg(mix(pal.ink, pal.solid(pal.fg), 0.06))), area);
 }
@@ -782,55 +783,63 @@ fn replies(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
-fn help(f: &mut Frame, pal: Palette, area: Rect) {
-    let keys: &[(&str, &str)] = &[
-        ("j k  ↓ ↑", "move line"),
-        ("ctrl-d ctrl-u", "half page down / up"),
-        ("g G", "top / bottom of file"),
-        ("n N", "next / previous hunk"),
-        ("J K  → ←", "next / previous file"),
-        ("Tab", "focus file list (j/k pick, a/r whole"),
-        ("", "     file, Enter back to diff)"),
-        ("", ""),
-        ("a", "accept hunk, jump to next pending"),
-        ("r", "reject hunk, jump to next pending"),
-        ("u", "reset hunk to pending"),
-        ("A R", "accept / reject whole file (file list: whole directory)"),
-        ("+ -", "show more / less of the file around the hunk"),
-        ("v", "select lines; then a r u decide only those"),
-        ("", "     lines, c comments on all of them"),
-        ("", ""),
-        ("c", "comment on line (on @@ line: whole hunk)"),
-        ("x", "delete comment on line"),
-        ("C", "overall note for the agent"),
-        ("  while typing", "← → Home End, ctrl-w ctrl-u ctrl-k"),
-        ("", ""),
-        ("i", "the agent's replies to the last review"),
-        ("L", "reload from disk, keeping your decisions"),
-        ("e", "open the file at this line in $EDITOR"),
-        ("/", "search lines (in the file list: filter)"),
-        ("s", "side by side / unified"),
-        ("h", "hide / show decided files"),
-        ("t", "cycle color theme"),
-        ("w", "write: stage accepted, revert rejected,"),
-        ("", "     save .revu/feedback.md"),
-        ("q", "quit without writing"),
-    ];
-    let w = 62.min(area.width.saturating_sub(4));
-    let h = (keys.len() as u16 + 3).min(area.height.saturating_sub(2));
-    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height.saturating_sub(h)) / 2, w, h);
-    let lines: Vec<Line> = std::iter::once(Line::default())
-        .chain(keys.iter().map(|(k, d)| {
-            Line::from(vec![
-                Span::styled(format!("  {k:<15}"), Style::new().fg(pal.accent).add_modifier(Modifier::BOLD)),
+/// The key help (F1 / ?): sections in two columns when the terminal is wide enough, else one column that scrolls.
+fn help(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
+    const KEY_W: usize = 15;
+    const COL_W: usize = 58;
+    let section = |title: &str, keys: &[(&str, &str)]| -> Vec<Vec<Span<'static>>> {
+        let mut rows = vec![vec![Span::styled(
+            format!("  {title}"),
+            Style::new().fg(pal.fg).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        )]];
+        for (k, d) in keys {
+            rows.push(vec![
+                Span::styled(format!("  {k:<KEY_W$}"), Style::new().fg(pal.accent).add_modifier(Modifier::BOLD)),
                 Span::styled(d.to_string(), Style::new().fg(pal.fg)),
-            ])
-        }))
-        .collect();
-    let block = Block::bordered()
+            ]);
+        }
+        rows.push(Vec::new());
+        rows
+    };
+    let all: Vec<Vec<Vec<Span>>> = HELP.iter().map(|(t, k)| section(t, k)).collect();
+    let one: usize = all.iter().map(Vec::len).sum();
+    let two_cols = area.width as usize >= 2 * COL_W + 6 && (area.height as usize) < one + 3;
+    let rows: Vec<Line> = if two_cols {
+        // Fill the left column with whole sections up to about half, the rest goes right.
+        let mut split = 0;
+        let mut left_n = 0;
+        while split < all.len() && left_n + all[split].len() <= one.div_ceil(2) + 2 {
+            left_n += all[split].len();
+            split += 1;
+        }
+        let left: Vec<_> = all[..split].concat();
+        let right: Vec<_> = all[split..].concat();
+        (0..left.len().max(right.len()))
+            .map(|i| {
+                let mut spans = left.get(i).cloned().unwrap_or_default();
+                let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+                spans.push(Span::raw(" ".repeat(COL_W.saturating_sub(used))));
+                spans.extend(right.get(i).cloned().unwrap_or_default());
+                Line::from(spans)
+            })
+            .collect()
+    } else {
+        all.concat().into_iter().map(Line::from).collect()
+    };
+    let w = if two_cols { 2 * COL_W as u16 + 2 } else { COL_W as u16 + 2 }.min(area.width.saturating_sub(2));
+    let h = (rows.len() as u16 + 3).min(area.height.saturating_sub(2));
+    let visible = h.saturating_sub(3) as usize;
+    let scroll = app.help_scroll.min(rows.len().saturating_sub(visible));
+    let more = rows.len() > visible;
+    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height.saturating_sub(h)) / 2, w, h);
+    let lines: Vec<Line> = std::iter::once(Line::default()).chain(rows.into_iter().skip(scroll)).collect();
+    let mut block = Block::bordered()
         .title(" revu keys ")
         .border_style(Style::new().fg(pal.accent))
         .style(Style::new().bg(mix(pal.ink, pal.solid(pal.fg), 0.05)));
+    if more {
+        block = block.title_bottom(Line::from(" j k scroll ").right_aligned());
+    }
     f.render_widget(Clear, rect);
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
