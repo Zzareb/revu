@@ -4,7 +4,9 @@
 Accept, reject, or comment, then hand the feedback straight back to the agent.
 Works with Claude Code, Codex, Cursor, Gemini CLI, Aider, or any agent that can run a shell command.
 
-![revu reviewing an agent's changes](docs/screenshot.png)
+![Reviewing an agent's changes in revu: reject one line, comment on it, accept the rest, write](docs/gifs/review.gif)
+
+<sup>Reject just the debug line, say why, keep the rest of the hunk, accept the new test, add a note, write.</sup>
 
 ## Why revu?
 
@@ -25,6 +27,7 @@ did", no rubber stamps. Just a tight loop between you and your agent, running in
 - [The loop](#the-loop)
 - [Install](#install)
 - [Reviewing (the TUI)](#reviewing-the-tui)
+- [Configuration](#configuration)
 - [Using revu from agents](#using-revu-from-agents)
 - [The review file and its lifecycle](#the-review-file-and-its-lifecycle)
 - [Safety](#safety)
@@ -47,8 +50,18 @@ file is usually three hunks, and revu lets you keep or undo each one separately.
    - Claude Code: **`/revu:feedback`**
    - any other agent: *"Run `revu feedback` and address the review."*
 
-   It fixes exactly what you flagged, leaves its new edits unstaged, and closes the review with `revu feedback --done`.
-5. Run `revu` again to review only the follow-up.
+   It fixes exactly what you flagged, answers each item (`revu reply 2 "switched to logging"`), leaves its new edits
+   unstaged, and closes the review with `revu feedback --done <id>`.
+5. Run `revu` again to review only the follow-up. Press **i** to read the agent's answers.
+
+![The agent reads the review, fixes the code, answers each item; the person reads the answers and reviews the follow-up](docs/gifs/agent.gif)
+
+<sup>The agent (a stand-in script here) reads the review, fixes the code and answers each item. Back in revu, `i` shows
+its answers and `s` shows the follow-up side by side.</sup>
+
+Changed your mind? `revu undo` puts back what the last accept, reject or write changed:
+
+![revu reject --all by mistake, then revu undo](docs/gifs/undo.gif)
 
 ## Install
 
@@ -123,7 +136,18 @@ revu -- HEAD~1       # any git diff arguments (review-only)
 revu --theme Nord    # see --list-themes; press t to cycle live
 revu --since-review  # only what changed since the last review (the agent's follow-up)
 revu --fresh         # drop the saved draft and start the review over
+revu --watch         # reload by itself while the agent is still editing
 ```
+
+**Decide lines, not just hunks.** Press `v` on a line, move, then `a`, `r` or `u`: only the selected lines are
+accepted, rejected or reset. The hunk shows `◐ BY LINE` and each changed line its own ✓ ✗ ○, and writing stages and
+reverts exactly those lines. With a selection, `c` comments on all of its lines at once.
+
+**The agent still at work?** When files change on disk, the top bar says `changed on disk`; press `L` to reload. Your
+decisions and comments stay on every hunk that did not change. `revu --watch` reloads by itself.
+
+**Find your way.** `/` searches the diff (Enter again for the next match), `s` switches to a side-by-side view, and in
+the file list (`Tab`) `/` filters files by path and `h` hides the ones you already decided.
 
 Your decisions and comments are saved as a draft while you review (`.revu/draft.json`). Quit, close the terminal or
 crash, and the next `revu` puts them back on the same hunks. Writing the review removes the draft.
@@ -156,13 +180,52 @@ merge-base), so anything `main` gained since then stays out of the way. Any bran
 | `a` / `r` | accept / reject hunk, jump to next pending |
 | `A` / `R` | accept / reject whole file |
 | `u` | reset hunk to pending |
+| `v` | select lines: then `a` / `r` / `u` decide only them, `c` comments on them, `Esc` cancels |
 | `c` | comment on the line (on the `@@` line: the whole hunk) |
 | `x` | delete comment |
 | `C` | overall note for the agent |
+| `/` | search (in the file list: filter files) |
+| `s` | side by side / unified |
+| `h` | hide / show decided files |
+| `i` | the agent's replies to the last review |
+| `L` | reload from disk, keeping your decisions |
 | `t` | cycle theme |
 | `w` | write |
 | `?` | help |
 | `q` | quit without writing |
+
+### After writing
+
+```bash
+revu undo              # put back what the last write (or accept / reject) changed; --list, --force
+revu commit            # commit what is staged, with a message built from the review; --edit, --dry-run
+revu export            # post the review on the branch's GitHub pull request, inline comments included
+revu clean             # delete old backups, trash and reviews; --keep 20 --days 30 --dry-run
+```
+
+`revu undo` refuses when a file it would restore was edited since (by you or the agent); `--force` does it anyway and
+copies their current content to `.revu/trash/` first. Run it again to undo the change before.
+
+`revu export` is for branch reviews of pushed work (`revu --base main`, write, commit, push, export): GitHub only
+accepts comments on lines that are part of the pull request. It reads the repository from your git remote and posts
+with the [`gh`](https://cli.github.com) CLI when it is installed and signed in, otherwise with curl and a token from
+`GH_TOKEN` or `GITHUB_TOKEN`. With neither, it saves the request to `.revu/github-review.json` and prints the command
+to post it. `--dry-run` prints the request.
+
+## Configuration
+
+Put a `.revu.toml` at the root of the repository (shared with your team), or `~/.config/revu/config.toml` for your own
+defaults. The repository file wins for single values; lists from both apply.
+
+```toml
+theme = "Nord"                          # color theme (see revu --list-themes)
+context = 2                             # lines of context around changes, like -U
+ignore = ["Cargo.lock", "**/*.snap"]    # never shown, never changed by revu (--no-ignore shows them)
+accept = ["package-lock.json"]          # accepted in advance in the reviewer (u to undo)
+```
+
+A pattern without `/` matches the file name in any directory, like `.gitignore`. Command-line flags win over the file.
+Hunk ids depend on the context, so agents and people sharing a `.revu.toml` see the same ids.
 
 ## Using revu from agents
 
@@ -170,8 +233,9 @@ Every command is non-interactive and takes `--json`. `revu guide` prints these i
 
 ```bash
 revu status              # unstaged hunks + review state (none / open / stale / done)
-revu feedback            # print the open review (markdown)
-revu feedback --done     # close it once every item is addressed
+revu feedback            # print the open review (markdown), with its id and numbered items
+revu reply <n> <text>    # answer item n: what you changed, or why not
+revu feedback --done <id>  # close it once every item is addressed
 revu list                # every unstaged hunk with its id
 revu show <id>...        # diff of hunks
 revu accept <id>...      # stage hunks       (or --file PATH, --all)
@@ -197,7 +261,10 @@ original diff saved: .revu/backup-1797002733955.patch
   lines (not its line numbers), so it stays valid while other hunks are accepted or rejected. Use the same `-U` for
   `list` and `accept`/`reject`.
 - With `--base <ref>`, `accept` only approves and `reject` stages a revert, as in the TUI.
-- **Exit codes:** `0` ok, `1` error, `2` unknown or ambiguous id, `3` no open review.
+- **Exit codes:** `0` ok, `1` error, `2` unknown or ambiguous id, `3` no open review, `4` `feedback --done` refused
+  (the open review is not the one the agent read: a newer one was written meanwhile).
+- `revu feedback --done` without an id only closes a review that `revu feedback` already printed, so an agent can't
+  close a review it never saw.
 - `feedback --json` returns `status`, `id`, `created`, counts, `path` and the `markdown`; `list --json --diff` includes
   each hunk's patch.
 - Running plain `revu` without a terminal fails with a pointer to `revu guide`, so an agent can't get stuck in the UI.
@@ -207,7 +274,7 @@ original diff saved: .revu/backup-1797002733955.patch
 | State | Meaning | What changes it |
 |---|---|---|
 | `none` | no review written yet | a person presses `w` in the TUI |
-| `open` | waiting for the agent | the agent runs `revu feedback --done` → `done` |
+| `open` | waiting for the agent | the agent runs `revu feedback --done <id>` → `done` |
 | `stale` | open, but files changed since it was written: line numbers may be off | undoing the change makes it `open` again |
 | `done` | addressed | the next review written in the TUI → `open` |
 
@@ -217,6 +284,10 @@ original diff saved: .revu/backup-1797002733955.patch
   don't count, so committing the reviewed work keeps the review open; editing or adding files makes it stale.
   `revu feedback` then starts with a **Stale review** warning.
 - Writing a new review while one is still open asks first, and the old one stays in history (`replaced`).
+- Items are numbered (overall note, each rejected change, each comment). The agent answers them with `revu reply`;
+  `revu history` shows how many were answered, and `revu feedback --id <id>` lists the answers.
+- `--since-review` compares the working tree with a snapshot taken when the review was written. Snapshots are kept
+  under `refs/revu/<id>`, so `git gc` does not remove them; normal pushes don't include them.
 - Each review also keeps the **modification time and MD5** of every file it covered
   (`.revu/history/<id>.json`). `revu history` and `revu feedback --id <id>` use them to say exactly which files changed
   since; a file that was only touched (same content) does not count.
@@ -225,7 +296,11 @@ original diff saved: .revu/backup-1797002733955.patch
 
 - Nothing touches the repo until you press `w` and confirm, or an agent runs `accept` / `reject`.
 - Branch reviews never rewrite commits: rejected hunks become a new, staged change on top.
-- Before applying, the full original diff is saved to `.revu/backup-<time>.patch`.
+- Before applying, the full original diff is saved to `.revu/backup-<time>.patch`, and the working tree and index are
+  snapshotted (under `refs/revu/undo/`), so `revu undo` can put everything back.
+- A file whose rejected hunks no longer apply is left exactly as it was: its accepted hunks are not staged either.
+- Submodules can be accepted (the new commit is staged) but not rejected: revu says to run `git submodule update`
+  instead of pretending.
 - Rejected untracked files are moved to `.revu/trash/<time>/`, not deleted. Rejected binary changes are copied there
   before being reverted (a patch cannot hold them).
 - The reviewer stamps every file it shows (modification time and MD5). If a file changes while you review (say the agent
@@ -242,6 +317,10 @@ cargo fmt --check
 ```
 
 CI runs the same three on Linux and macOS for every pull request.
+
+The GIFs in this README are real recordings: `docs/demo/` holds the demo repository script, the key sequences and a
+small pty recorder. Each one is recorded with `python3 docs/demo/rec.py docs/demo/review.json review.cast` (after
+`docs/demo/setup.sh`) and rendered with [agg](https://github.com/asciinema/agg).
 
 ### Releasing
 

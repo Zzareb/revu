@@ -1,0 +1,6 @@
+[["sleep",0.6],["type","revu list"],["key","enter"],["sleep",1.6],
+ ["type","revu reject --all"],["key","enter"],["sleep",1.8],
+ ["type","git status --short"],["key","enter"],["sleep",1.5],
+ ["type","# oops, not that one"],["key","enter"],["sleep",0.6],
+ ["type","revu undo"],["key","enter"],["sleep",1.8],
+ ["type","git status --short"],["key","enter"],["sleep",3]]
