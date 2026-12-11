@@ -150,13 +150,26 @@ fn revert_to_base(
         FileKind::Binary | FileKind::ModeOnly => {
             let spec = format!("{}:{path}", b.merge_base);
             let in_base = git(root).args(["cat-file", "-e", &spec]).output()?.status.success();
+            let since = b.since_review.is_some();
             if in_base {
                 keep_copy(root, dir, ts, path)?;
-                git_out(root, &["checkout", &b.merge_base, "--", path])?;
+                if since {
+                    // Since the last review: the working tree only, like the agent left it.
+                    git_out(root, &["restore", "--source", &b.merge_base, "--worktree", "--", path])?;
+                } else {
+                    git_out(root, &["checkout", &b.merge_base, "--", path])?;
+                }
             } else {
                 trash(root, dir, ts, path)?;
-                git_out(root, &["rm", "-q", "--cached", "--ignore-unmatch", "--", path])?;
+                if !since {
+                    git_out(root, &["rm", "-q", "--cached", "--ignore-unmatch", "--", path])?;
+                }
             }
+            out.reverted += 1;
+        }
+        // A file created since the last review: move it to trash rather than delete it.
+        FileKind::Added if b.since_review.is_some() && rejected.len() == f.hunks.len() => {
+            trash(root, dir, ts, path)?;
             out.reverted += 1;
         }
         FileKind::Modified | FileKind::Added | FileKind::Deleted => {
@@ -165,7 +178,9 @@ fn revert_to_base(
             // Stage the revert too. This only fails when the index holds a different
             // version of these lines (e.g. uncommitted edits on top of a committed
             // hunk); the working tree is reverted either way, so report it.
-            if git_stdin(root, &["apply", "-R", "--cached", "--whitespace=nowarn", "-"], &patch).is_err() {
+            if b.since_review.is_none()
+                && git_stdin(root, &["apply", "-R", "--cached", "--whitespace=nowarn", "-"], &patch).is_err()
+            {
                 out.unstaged.push(path.to_string());
             }
             out.reverted += rejected.len();

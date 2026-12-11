@@ -298,6 +298,9 @@ pub struct Base {
     pub merge_base: String,
     /// The current branch name (`HEAD` when detached).
     pub branch: String,
+    /// Set for `--since-review`: the snapshot of the working tree now, compared
+    /// with `merge_base`, the snapshot taken when the last review was written.
+    pub since_review: Option<String>,
 }
 
 impl Base {
@@ -309,16 +312,36 @@ impl Base {
         let branch = git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"])
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|_| "HEAD".into());
-        Ok(Base { name: name.to_string(), merge_base: mb.trim().to_string(), branch })
+        Ok(Base { name: name.to_string(), merge_base: mb.trim().to_string(), branch, since_review: None })
     }
 
     pub fn short(&self) -> &str {
         &self.merge_base[..self.merge_base.len().min(7)]
     }
 
-    /// Arguments for `git diff`: the working tree against the merge-base.
+    /// Compare the working tree with the snapshot of the last review (`review_tree`,
+    /// recorded when it was written). `now_tree` is a snapshot of the working tree
+    /// now, untracked files included, so files created since show up as added.
+    pub fn since_review(root: &Path, review_id: &str, review_tree: &str, now_tree: String) -> Result<Base> {
+        if git(root).args(["cat-file", "-e", &format!("{review_tree}^{{tree}}")]).output()?.status.success() {
+            Ok(Base {
+                name: format!("the last review ({review_id})"),
+                merge_base: review_tree.to_string(),
+                branch: "the working tree".into(),
+                since_review: Some(now_tree),
+            })
+        } else {
+            bail!("the snapshot of review {review_id} is no longer in the repository (git gc removed it)")
+        }
+    }
+
+    /// Arguments for `git diff`: the working tree against the merge-base, or
+    /// the two snapshots for `--since-review`.
     pub fn diff_args(&self) -> Vec<String> {
-        vec![self.merge_base.clone()]
+        match &self.since_review {
+            Some(now) => vec![self.merge_base.clone(), now.clone()],
+            None => vec![self.merge_base.clone()],
+        }
     }
 }
 
