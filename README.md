@@ -304,6 +304,13 @@ The GIFs above use JetBrains Mono and the OneHalfDark theme.
 
 Every command is non-interactive and takes `--json`. `revu guide` prints these instructions for agents.
 
+Agents that speak MCP can call revu as tools instead: `revu mcp` serves `status`, `list_hunks`, `show_hunks`,
+`accept`, `reject`, `annotate`, `feedback`, `reply` and `done` on stdin/stdout, in the directory it starts in.
+
+```bash
+claude mcp add revu -- revu mcp        # Claude Code; other clients: command "revu", args ["mcp"]
+```
+
 ```bash
 revu status              # unstaged hunks + review state (none / open / stale / done)
 revu feedback            # print the open review (markdown), with its id and numbered items
