@@ -144,7 +144,14 @@ accepted, rejected or reset. The hunk shows `◐ BY LINE` and each changed line 
 reverts exactly those lines. With a selection, `c` comments on all of its lines at once.
 
 **The agent still at work?** When files change on disk, the top bar says `changed on disk`; press `L` to reload. Your
-decisions and comments stay on every hunk that did not change. `revu --watch` reloads by itself.
+decisions and comments stay on every hunk that did not change. `revu --watch` reloads by itself, and rings (bell and
+terminal notification) once the agent's edits have stopped for 8 seconds.
+
+**Mouse.** Click a file or a line to go there; the wheel scrolls the pane under it. Set `mouse = false` to keep your
+terminal's own text selection (most terminals also select with Shift held).
+
+**Seen.** The top bar counts the hunks you have looked at (`12/40 seen`), whatever you decided, and the file list shows
+files you have not looked at in full in bold.
 
 **Find your way.** `/` searches the diff (Enter again for the next match), `s` switches to a side-by-side view, and in
 the file list (`Tab`) `/` filters files by path and `h` hides the ones you already decided.
@@ -223,6 +230,8 @@ theme = "Nord"                          # color theme (see revu --list-themes, a
 context = 2                             # lines of context around changes, like -U
 ignore = ["Cargo.lock", "**/*.snap"]    # never shown, never changed by revu (--no-ignore shows them)
 accept = ["package-lock.json"]          # accepted in advance in the reviewer (u to undo)
+snippets = ["nit: ", "needs a test"]    # Tab in an empty comment inserts the next one
+mouse = false                           # no clicks or wheel in the reviewer
 ```
 
 A pattern without `/` matches the file name in any directory, like `.gitignore`. Command-line flags win over the file.
