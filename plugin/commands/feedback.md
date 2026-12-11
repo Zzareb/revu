@@ -6,7 +6,7 @@ allowed-tools: Read, Edit, Write, Glob, Grep, Bash(revu feedback:*), Bash(revu s
 
 The user reviewed your changes in **revu**, a terminal diff reviewer, and left feedback for you.
 
-1. Run `revu feedback`.
+1. Run `revu feedback`. Note the review id on its first line.
    - Exit code 3 means there is no open review: tell the user to run `revu` in their terminal
      and press `w`, then stop.
    - If the output starts with **Stale review**, files changed after the review was written;
@@ -23,7 +23,8 @@ The user reviewed your changes in **revu**, a terminal diff reviewer, and left f
    notes, or drop the change if they gave no reason and it is not needed), and each comment on
    kept changes. Read the surrounding code before editing.
 4. Leave your new edits **unstaged**, so the user can review exactly them with `revu` again.
-5. Run `revu feedback --done` to close the review.
+5. Run `revu feedback --done <id>` with that id to close the review. Exit code 4 means the user
+   wrote a newer review meanwhile: run `revu feedback` again and address it as well.
 6. Reply with a short checklist: each feedback item → what you changed, and anything you could
    not do and why. End with: "Run `revu` to review these changes."
 

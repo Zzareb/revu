@@ -50,6 +50,13 @@ if ! command -v cargo >/dev/null; then
   fi
 fi
 
+# revu needs this Rust version or newer (rust-version in Cargo.toml).
+MIN_RUST="1.88"
+rust_have="$(rustc --version 2>/dev/null | awk '{print $2}')"
+if [ -n "$rust_have" ] && [ "$(printf '%s\n%s\n' "$MIN_RUST" "$rust_have" | sort -V | head -n1)" != "$MIN_RUST" ]; then
+  die "revu needs Rust $MIN_RUST or newer; you have $rust_have. Update it with:\n\n  rustup update stable"
+fi
+
 # --- source -----------------------------------------------------------------
 script_dir=""
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
