@@ -1,13 +1,14 @@
 use anyhow::{bail, Result};
 use clap::{Args, Parser, Subcommand};
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
+use ratatui::crossterm::execute;
 use revu::app::{App, Exit};
 use revu::cli::{self, Selection};
+use revu::diff::Base;
 use revu::highlight::Highlighter;
 use revu::review::{Decision, Review};
 use revu::state::{self, Live};
-use revu::diff::Base;
-use revu::{apply, diff, ui};
+use revu::{apply, diff, draft, ui};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
@@ -63,17 +64,24 @@ EXAMPLES
   revu                           review uncommitted changes and new files
   revu -U1                       less context: smaller hunks
   revu --base main               review the whole branch since it left main
+  revu --since-review            review only what changed since the last review
+  revu --fresh                   drop the saved draft and start over
   revu --staged                  review what's staged (review-only)
   revu -- HEAD~1                 any git diff arguments (review-only)
   revu list --json               agents: hunks with their ids
   revu reject 3fa2 --file a.rs   agents: revert one hunk and a whole file
   revu feedback                  agents: read the open review
   revu status                    pending changes and review state
+  revu history                   every review, and which files changed since
+  revu feedback --id 1797002733  read an earlier review
 
 SAFETY
   Before changing anything, revu saves the full diff to .revu/backup-<time>.patch.
-  Rejected new files are moved to .revu/trash/, never deleted. Review-only modes
-  (--staged, git diff arguments) never touch the repository.
+  Rejected new files are moved to .revu/trash/, never deleted, and rejected binary
+  changes are copied there first. Files that change while you review are left
+  alone when you write. Your review in progress is kept as a draft until you
+  write it. Review-only modes (--staged, git diff arguments) never touch the
+  repository.
 
 More: https://github.com/Zzareb/revu";
 
@@ -100,6 +108,11 @@ struct Cli {
     /// unstaged, new files). Accepting changes nothing; rejecting stages a revert.
     #[arg(long, global = true, value_name = "REF")]
     base: Option<String>,
+    /// Review only what changed since the last review was written (open or done):
+    /// the agent's follow-up, even after a branch review. Accepting changes nothing;
+    /// rejecting reverts the hunk in the working tree.
+    #[arg(long, global = true, conflicts_with = "base")]
+    since_review: bool,
     #[command(flatten)]
     tui: TuiArgs,
 }
@@ -115,6 +128,9 @@ struct TuiArgs {
     /// List available themes and exit
     #[arg(long)]
     list_themes: bool,
+    /// Ignore and delete the saved draft of an unfinished review
+    #[arg(long)]
+    fresh: bool,
     /// Extra arguments for `git diff`, after `--` (e.g. `revu -- HEAD~1`). Implies review-only.
     #[arg(last = true)]
     git_args: Vec<String>,
@@ -160,7 +176,9 @@ enum Cmd {
     /// Print the diff of hunks
     ///
     /// Select hunks by id, by file (--file), or all of them (--all).
-    #[command(after_long_help = "Examples:\n  revu show 3fa2 9c01\n  revu show --file src/main.rs\n  revu show --all --json")]
+    #[command(
+        after_long_help = "Examples:\n  revu show 3fa2 9c01\n  revu show --file src/main.rs\n  revu show --all --json"
+    )]
     Show(Sel),
     /// Stage hunks (git add, hunk by hunk)
     ///
@@ -174,7 +192,9 @@ enum Cmd {
     /// the hunk is reverted in the working tree and the index, so the revert is
     /// staged as a new change to commit; revu warns when it can only revert the
     /// working tree because the same lines have uncommitted edits.
-    #[command(after_long_help = "Examples:\n  revu reject 3fa2\n  revu reject --file scratch.txt\n  revu reject --base main 9c01")]
+    #[command(
+        after_long_help = "Examples:\n  revu reject 3fa2\n  revu reject --file scratch.txt\n  revu reject --base main 9c01"
+    )]
     Reject(Sel),
     /// Print the open review written by a person, or close it with --done
     ///
@@ -185,7 +205,27 @@ enum Cmd {
         /// Mark the open review as addressed
         #[arg(long)]
         done: bool,
+        /// Print an earlier review (open, replaced or done) instead of the open one.
+        /// Ids come from `revu history`; a unique prefix works.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["done", "reopen"])]
+        id: Option<String>,
+        /// Make an earlier review the open one again (e.g. a done review the agent
+        /// should act on once more)
+        #[arg(long, value_name = "ID", conflicts_with = "done")]
+        reopen: Option<String>,
         /// Machine-readable output (always exits 0; see "status")
+        #[arg(long)]
+        json: bool,
+    },
+    /// List every review written in this repo, and which files changed since each
+    ///
+    /// Each review keeps the modification time and MD5 of the files it covered,
+    /// so this shows which of them changed since. Read one with `revu feedback --id ID`.
+    #[command(
+        after_long_help = "Examples:\n  revu history\n  revu feedback --id 1797002733\n  revu feedback --reopen 1797002733"
+    )]
+    History {
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
@@ -210,6 +250,7 @@ impl Cmd {
             Cmd::Reject(_) => "reject",
             Cmd::Feedback { .. } => "feedback",
             Cmd::Status { .. } => "status",
+            Cmd::History { .. } => "history",
             Cmd::Guide => "guide",
         }
     }
@@ -234,6 +275,7 @@ fn run() -> Result<i32> {
             (t.staged, "--staged"),
             (t.theme.is_some(), "--theme"),
             (t.list_themes, "--list-themes"),
+            (t.fresh, "--fresh"),
             (!t.git_args.is_empty(), "`-- <git args>`"),
         ];
         if let Some((_, flag)) = tui_only.iter().find(|(set, _)| *set) {
@@ -249,9 +291,30 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     let root = diff::repo_root()?;
-    let base = cli.base.as_deref().map(|b| Base::resolve(&root, b)).transpose()?;
+    let conflicts = diff::unmerged(&root)?;
+    if !conflicts.is_empty()
+        && !matches!(cli.cmd, Some(Cmd::Feedback { .. } | Cmd::Status { .. } | Cmd::History { .. }))
+    {
+        bail!(
+            "{} file(s) have unresolved merge conflicts: {}. Resolve them (or `git merge --abort`) before reviewing.",
+            conflicts.len(),
+            conflicts.join(", ")
+        );
+    }
+    let base = if cli.since_review
+        && cli.cmd.as_ref().is_none_or(|c| !matches!(c, Cmd::Feedback { .. } | Cmd::History { .. }))
+    {
+        let Some(st) = state::load(&root)? else {
+            bail!("--since-review: no review has been written yet. Run `revu` and press w first.");
+        };
+        Some(Base::since_review(&root, &st.id, &st.fingerprint, state::fingerprint(&root)?)?)
+    } else {
+        cli.base.as_deref().map(|b| Base::resolve(&root, b)).transpose()?
+    };
     let base_args = base.as_ref().map(Base::diff_args).unwrap_or_default();
-    let load = || diff::load(&root, &base_args, !cli.no_untracked, cli.context);
+    // The snapshots compared by --since-review already hold untracked files.
+    let untracked = !cli.no_untracked && !cli.since_review;
+    let load = || diff::load(&root, &base_args, untracked, cli.context);
 
     match &cli.cmd {
         None => tui(&cli, root, base),
@@ -259,8 +322,11 @@ fn run() -> Result<i32> {
         Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json)),
         Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json, base.clone()),
         Some(Cmd::Reject(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Reject, s.json, base.clone()),
-        Some(Cmd::Feedback { done, json }) => cli::feedback(&root, *done, *json),
-        Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref()),
+        Some(Cmd::Feedback { done, json, id: Some(id), .. }) if !*done => cli::show_review(&root, id, *json),
+        Some(Cmd::Feedback { json, reopen: Some(id), .. }) => cli::reopen(&root, id, *json),
+        Some(Cmd::Feedback { done, json, .. }) => cli::feedback(&root, *done, *json),
+        Some(Cmd::History { json }) => cli::history(&root, *json),
+        Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref(), &conflicts),
         Some(Cmd::Guide) => unreachable!(),
     }
 }
@@ -271,13 +337,13 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
         git_args.insert(0, "--staged".into());
     }
     if base.is_some() && !git_args.is_empty() {
-        bail!("--base cannot be combined with --staged or git diff arguments");
+        bail!("--base and --since-review cannot be combined with --staged or git diff arguments");
     }
     let can_apply = git_args.is_empty();
     if let Some(b) = &base {
         git_args = b.diff_args();
     }
-    let files = diff::load(&root, &git_args, can_apply && !cli.no_untracked, cli.context)?;
+    let files = diff::load(&root, &git_args, can_apply && !cli.no_untracked && !cli.since_review, cli.context)?;
     if files.is_empty() {
         match &base {
             Some(b) => println!("revu: no changes on {} since {}.", b.branch, b.name),
@@ -289,39 +355,87 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
         bail!("the reviewer needs an interactive terminal (agents: see `revu guide`)");
     }
     let hl = Highlighter::new(cli.tui.theme.as_deref().unwrap_or("OneHalfDark"))?;
+    let scope = format!(
+        "base={} args={:?} U={} untracked={}",
+        base.as_ref().map_or("-", |b| b.name.as_str()),
+        cli.tui.git_args,
+        cli.context,
+        !cli.no_untracked
+    ) + if cli.tui.staged { " staged" } else { "" };
+    let ids = cli::hunk_ids(&files);
     let mut review = Review::new(files);
     review.base = base;
+    review.stamp(&root);
+    let mut restored = None;
+    if cli.tui.fresh {
+        draft::discard(&root);
+    } else if let Some(d) = draft::load(&root).filter(|d| d.scope == scope) {
+        restored = Some((draft::restore(&mut review, &ids, &d), d.saved));
+    }
     let branch = review.base.is_some();
     let mut app = App::new(root, review, can_apply, hl);
     if let Ok((Some(st), live @ (Live::Open | Live::Stale))) = state::live(&app.root) {
-        app.open_review = Some(format!("{} review from {}", live.as_str(), state::ago(st.created)));
+        let changed = match st.changed_files(&app.root) {
+            Some(c) if !c.is_empty() => format!(", {} file(s) changed since", c.len()),
+            _ => String::new(),
+        };
+        app.open_review = Some(format!("{} review from {}{changed}", live.as_str(), state::ago(st.created)));
     }
+    if let Some((r, saved)) = restored {
+        let dropped = if r.dropped > 0 { format!(", {} no longer match the code", r.dropped) } else { String::new() };
+        app.message = Some(format!(
+            "Resumed your draft from {}: {} decision(s), {} comment(s){dropped}. (revu --fresh starts over)",
+            state::ago(saved),
+            r.decisions,
+            r.comments
+        ));
+    }
+    let mut last_draft = draft::capture(&app.review, &ids, &scope);
 
     let mut terminal = ratatui::init();
+    // Pasted text arrives as one event, so a pasted line break can't submit a comment.
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     let result = (|| -> Result<Exit> {
         loop {
             terminal.draw(|f| ui::render(f, &mut app))?;
-            if let Event::Key(k) = event::read()? {
-                if k.kind == KeyEventKind::Press {
+            match event::read()? {
+                Event::Key(k) if k.kind == KeyEventKind::Press => {
                     if let Some(exit) = app.handle_key(k) {
                         return Ok(exit);
                     }
                 }
+                Event::Paste(text) => app.paste(&text),
+                _ => {}
+            }
+            // Keep the review in progress on disk, so quitting or a crash does not lose it.
+            let now = draft::capture(&app.review, &ids, &scope);
+            if now != last_draft {
+                draft::save(&app.root, now.as_ref())?;
+                last_draft = now;
             }
         }
     })();
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
 
     match result? {
         Exit::Quit => {
-            println!("revu: quit without writing.");
+            if app.review.dirty() {
+                println!("revu: quit without writing. Your draft is kept: run revu to resume it, or revu --fresh to start over.");
+            } else {
+                println!("revu: quit without writing.");
+            }
             Ok(0)
         }
         Exit::Write => {
             let out = apply::write(&app.root, &app.review, can_apply)?;
+            draft::discard(&app.root);
             let rel = |p: &std::path::Path| p.strip_prefix(&app.root).unwrap_or(p).display().to_string();
             if branch {
-                println!("revu: reverted {} hunk(s); the reverts are staged as a new change, commit them.", out.reverted);
+                println!(
+                    "revu: reverted {} hunk(s); the reverts are staged as a new change, commit them.",
+                    out.reverted
+                );
             } else if can_apply {
                 println!("revu: staged {} hunk(s), reverted {}.", out.staged, out.reverted);
             }

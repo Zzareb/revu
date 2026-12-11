@@ -158,7 +158,8 @@ fn review_lifecycle_open_stale_done_with_history() {
     let r = Review::new(files);
     let second = apply::write(root, &r, true).unwrap().review.unwrap();
     assert_ne!(first.id, second.id);
-    assert_eq!(fs::read_dir(root.join(".revu/history")).unwrap().count(), 2);
+    let md = |e: &fs::DirEntry| e.path().extension().is_some_and(|x| x == "md");
+    assert_eq!(fs::read_dir(root.join(".revu/history")).unwrap().filter(|e| md(e.as_ref().unwrap())).count(), 2);
     assert_eq!(json(root, &["feedback", "--json"])["id"], second.id.as_str());
 
     // .revu never shows up as a change.
@@ -182,4 +183,10 @@ fn plugin_skill_embeds_the_current_agent_guide() {
     let skill = include_str!("../plugin/skills/revu/SKILL.md");
     assert!(skill.starts_with("---\nname: revu\n"));
     assert!(skill.ends_with(revu::cli::GUIDE), "plugin/skills/revu/SKILL.md is out of date with docs/agent-guide.md");
+}
+
+#[test]
+fn plugin_version_matches_the_crate() {
+    let plugin: Value = serde_json::from_str(include_str!("../plugin/.claude-plugin/plugin.json")).unwrap();
+    assert_eq!(plugin["version"], env!("CARGO_PKG_VERSION"), "bump plugin/.claude-plugin/plugin.json too");
 }
