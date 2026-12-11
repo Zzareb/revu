@@ -70,6 +70,20 @@ fn diff_block(s: &mut String, f: &FileDiff, hi: usize) {
     let _ = writeln!(s, "````diff\n{}````\n", h.raw);
 }
 
+/// Appended when some files could not be applied: the decisions above are
+/// not reflected in those files.
+pub fn not_applied(paths: &[String]) -> String {
+    let mut s = String::from(
+        "\n## Not applied\n\nThese files could not be changed as decided above (most often because they changed \
+         while the review was open). Their accepted and rejected hunks are still as they were; ask before acting \
+         on the decisions for them:\n\n",
+    );
+    for p in paths {
+        let _ = writeln!(s, "- `{p}`");
+    }
+    s
+}
+
 pub fn render(r: &Review, applied: bool) -> String {
     let (a, rj, p) = r.counts();
     let mut s = String::new();

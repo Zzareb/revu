@@ -4,6 +4,7 @@
 //! was written, so later changes mark it stale.
 
 use crate::diff::{git, git_out};
+use crate::stamp::{self, Stamp};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -37,6 +38,21 @@ pub struct ReviewState {
     /// The base branch for branch reviews (`revu --base <name>`).
     #[serde(default)]
     pub base: Option<String>,
+    /// Modification time and MD5 of every reviewed file right after the review
+    /// was written, to tell which files changed since.
+    #[serde(default)]
+    pub files: Vec<Stamp>,
+}
+
+impl ReviewState {
+    /// Reviewed files whose content changed since the review was written.
+    /// `None` for reviews written before revu kept per-file stamps.
+    pub fn changed_files(&self, root: &Path) -> Option<Vec<String>> {
+        if self.files.is_empty() {
+            return None;
+        }
+        Some(stamp::changed_paths(root, &self.files))
+    }
 }
 
 /// The state of the latest review as seen now.
@@ -136,6 +152,11 @@ pub fn history_path(root: &Path, id: &str) -> PathBuf {
     dir(root).join("history").join(format!("{id}.md"))
 }
 
+/// The review's metadata next to its markdown: `.revu/history/<id>.json`.
+fn meta_path(root: &Path, id: &str) -> PathBuf {
+    dir(root).join("history").join(format!("{id}.json"))
+}
+
 pub fn feedback_path(root: &Path) -> PathBuf {
     dir(root).join("feedback.md")
 }
@@ -148,11 +169,17 @@ pub fn load(root: &Path) -> Result<Option<ReviewState>> {
     }
 }
 
-fn save(root: &Path, st: &ReviewState) -> Result<()> {
-    let tmp = dir(root).join("state.json.tmp");
+fn write_atomic(path: &Path, st: &ReviewState) -> Result<()> {
+    let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_string_pretty(st)? + "\n")?;
-    fs::rename(tmp, state_path(root))?;
+    fs::rename(tmp, path)?;
     Ok(())
+}
+
+/// Save as the current review, and in its history entry.
+fn save(root: &Path, st: &ReviewState) -> Result<()> {
+    write_atomic(&meta_path(root, &st.id), st)?;
+    write_atomic(&state_path(root), st)
 }
 
 /// The latest review and its live status.
@@ -174,6 +201,7 @@ pub fn record(
     applied: bool,
     counts: (usize, usize, usize),
     base: Option<&str>,
+    files: Vec<Stamp>,
 ) -> Result<ReviewState> {
     let d = ensure_dir(root)?;
     fs::create_dir_all(d.join("history"))?;
@@ -198,6 +226,7 @@ pub fn record(
         rejected: counts.1,
         pending: counts.2,
         base: base.map(str::to_string),
+        files,
     };
     save(root, &st)?;
     Ok(st)
@@ -220,4 +249,95 @@ pub fn mark_done(root: &Path) -> Result<ReviewState> {
 /// Markdown of the review, from history (feedback.md may have been removed).
 pub fn markdown(root: &Path, st: &ReviewState) -> Result<String> {
     fs::read_to_string(history_path(root, &st.id)).context("reading review from .revu/history")
+}
+
+/// How a review in the history stands now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// The current review (see `Live`).
+    Current(Live),
+    /// Was open when a newer review was written over it.
+    Replaced,
+    Done,
+}
+
+impl Standing {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Standing::Current(l) => l.as_str(),
+            Standing::Replaced => "replaced",
+            Standing::Done => "done",
+        }
+    }
+}
+
+/// Every review written in this repo, newest first, with how it stands now.
+pub fn history(root: &Path) -> Result<Vec<(ReviewState, Standing)>> {
+    let (current, live) = live(root)?;
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir(root).join("history")) else { return Ok(out) };
+    for e in entries {
+        let p = e?.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("md") {
+            continue;
+        }
+        let id = p.file_stem().and_then(|x| x.to_str()).unwrap_or_default().to_string();
+        let st = match &current {
+            Some(c) if c.id == id => c.clone(),
+            _ => match fs::read_to_string(meta_path(root, &id)) {
+                Ok(s) => {
+                    serde_json::from_str(&s).with_context(|| format!("reading {}", meta_path(root, &id).display()))?
+                }
+                // Written before revu kept metadata per review: only the markdown is known.
+                Err(_) => ReviewState {
+                    version: 1,
+                    created: id.split('-').next().and_then(|t| t.parse().ok()).unwrap_or(0),
+                    id: id.clone(),
+                    status: Status::Done,
+                    done_at: None,
+                    fingerprint: String::new(),
+                    applied: false,
+                    accepted: 0,
+                    rejected: 0,
+                    pending: 0,
+                    base: None,
+                    files: Vec::new(),
+                },
+            },
+        };
+        let standing = match (&current, st.status) {
+            (Some(c), _) if c.id == st.id => Standing::Current(live),
+            (_, Status::Open) => Standing::Replaced,
+            (_, Status::Done) => Standing::Done,
+        };
+        out.push((st, standing));
+    }
+    out.sort_by(|a, b| b.0.created.cmp(&a.0.created).then_with(|| b.0.id.cmp(&a.0.id)));
+    Ok(out)
+}
+
+/// Find a review by id (or unique prefix).
+pub fn find(root: &Path, id: &str) -> Result<ReviewState> {
+    let all = history(root)?;
+    let m: Vec<_> = all.iter().filter(|(st, _)| st.id.starts_with(id)).collect();
+    match m.as_slice() {
+        [] => bail!("no review with id {id:?} (see `revu history`)"),
+        [(st, _)] => Ok(st.clone()),
+        _ if m.iter().any(|(st, _)| st.id == id) => Ok(m.iter().find(|(st, _)| st.id == id).unwrap().0.clone()),
+        _ => bail!("review id {id:?} is ambiguous"),
+    }
+}
+
+/// Make an earlier review the open one again, e.g. to have the agent act on it
+/// once more. Any other open review stays in history.
+pub fn reopen(root: &Path, id: &str) -> Result<ReviewState> {
+    let mut st = find(root, id)?;
+    st.status = Status::Open;
+    st.done_at = None;
+    if st.fingerprint.is_empty() {
+        st.fingerprint = fingerprint(root)?;
+    }
+    fs::write(feedback_path(root), markdown(root, &st)?)?;
+    save(root, &st)?;
+    Ok(st)
 }

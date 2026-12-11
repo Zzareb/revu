@@ -158,7 +158,8 @@ fn review_lifecycle_open_stale_done_with_history() {
     let r = Review::new(files);
     let second = apply::write(root, &r, true).unwrap().review.unwrap();
     assert_ne!(first.id, second.id);
-    assert_eq!(fs::read_dir(root.join(".revu/history")).unwrap().count(), 2);
+    let md = |e: &fs::DirEntry| e.path().extension().is_some_and(|x| x == "md");
+    assert_eq!(fs::read_dir(root.join(".revu/history")).unwrap().filter(|e| md(e.as_ref().unwrap())).count(), 2);
     assert_eq!(json(root, &["feedback", "--json"])["id"], second.id.as_str());
 
     // .revu never shows up as a change.

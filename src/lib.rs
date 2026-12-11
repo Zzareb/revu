@@ -5,5 +5,6 @@ pub mod diff;
 pub mod feedback;
 pub mod highlight;
 pub mod review;
+pub mod stamp;
 pub mod state;
 pub mod ui;

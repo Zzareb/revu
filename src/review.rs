@@ -1,7 +1,9 @@
 //! Review state: decisions and comments, independent of the UI.
 
 use crate::diff::{Base, FileDiff};
+use crate::stamp::{self, Stamp};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -28,12 +30,20 @@ pub struct Review {
     pub note: String,
     /// Set for branch reviews (`--base`): accepting changes nothing, rejecting reverts.
     pub base: Option<Base>,
+    /// The files as they were when the review was loaded. When set, decisions
+    /// on a file that changed since are not applied.
+    pub stamps: Vec<Stamp>,
 }
 
 impl Review {
     pub fn new(files: Vec<FileDiff>) -> Self {
         let decisions = files.iter().map(|f| vec![Decision::Pending; f.hunks.len()]).collect();
-        Review { files, decisions, comments: BTreeMap::new(), note: String::new(), base: None }
+        Review { files, decisions, comments: BTreeMap::new(), note: String::new(), base: None, stamps: Vec::new() }
+    }
+
+    /// Stamp every file of the review as it is now.
+    pub fn stamp(&mut self, root: &Path) {
+        self.stamps = stamp::take_all(root, self.files.iter().map(|f| f.path.as_str()));
     }
 
     /// (accepted, rejected, pending) hunk counts.
