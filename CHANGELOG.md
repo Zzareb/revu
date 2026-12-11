@@ -19,7 +19,9 @@
   already decided.
 - Side-by-side view: `s` shows the old and new lines next to each other.
 - `revu commit`: commits what is staged with a message built from the last review (`--edit`, `--dry-run`).
-- `revu export`: posts the last review on the branch's GitHub pull request, inline comments included (needs `gh`).
+- `revu export`: posts the last review on the branch's GitHub pull request, inline comments included. It uses `gh`
+  when installed and signed in, else curl with GH_TOKEN / GITHUB_TOKEN; with neither it saves the request to
+  `.revu/github-review.json` and prints how to post it. The repository is read from the git remote.
 - `revu clean`: deletes old backups, trash, undo data and reviews (`--keep`, `--days`, `--dry-run`).
 
 ### Fixed
