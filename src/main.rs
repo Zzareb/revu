@@ -1,6 +1,7 @@
 use anyhow::{bail, Result};
 use clap::{Args, Parser, Subcommand};
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
+use ratatui::crossterm::execute;
 use revu::app::{App, Exit};
 use revu::cli::{self, Selection};
 use revu::diff::Base;
@@ -310,18 +311,23 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
     }
 
     let mut terminal = ratatui::init();
+    // Pasted text arrives as one event, so a pasted line break can't submit a comment.
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     let result = (|| -> Result<Exit> {
         loop {
             terminal.draw(|f| ui::render(f, &mut app))?;
-            if let Event::Key(k) = event::read()? {
-                if k.kind == KeyEventKind::Press {
+            match event::read()? {
+                Event::Key(k) if k.kind == KeyEventKind::Press => {
                     if let Some(exit) = app.handle_key(k) {
                         return Ok(exit);
                     }
                 }
+                Event::Paste(text) => app.paste(&text),
+                _ => {}
             }
         }
     })();
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
 
     match result? {
