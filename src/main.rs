@@ -64,17 +64,24 @@ EXAMPLES
   revu                           review uncommitted changes and new files
   revu -U1                       less context: smaller hunks
   revu --base main               review the whole branch since it left main
+  revu --since-review            review only what changed since the last review
+  revu --fresh                   drop the saved draft and start over
   revu --staged                  review what's staged (review-only)
   revu -- HEAD~1                 any git diff arguments (review-only)
   revu list --json               agents: hunks with their ids
   revu reject 3fa2 --file a.rs   agents: revert one hunk and a whole file
   revu feedback                  agents: read the open review
   revu status                    pending changes and review state
+  revu history                   every review, and which files changed since
+  revu feedback --id 1797002733  read an earlier review
 
 SAFETY
   Before changing anything, revu saves the full diff to .revu/backup-<time>.patch.
-  Rejected new files are moved to .revu/trash/, never deleted. Review-only modes
-  (--staged, git diff arguments) never touch the repository.
+  Rejected new files are moved to .revu/trash/, never deleted, and rejected binary
+  changes are copied there first. Files that change while you review are left
+  alone when you write. Your review in progress is kept as a draft until you
+  write it. Review-only modes (--staged, git diff arguments) never touch the
+  repository.
 
 More: https://github.com/Zzareb/revu";
 

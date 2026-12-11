@@ -117,7 +117,15 @@ revu --base main     # review the whole branch since it split from main
 revu --staged        # review what's staged (review-only)
 revu -- HEAD~1       # any git diff arguments (review-only)
 revu --theme Nord    # see --list-themes; press t to cycle live
+revu --since-review  # only what changed since the last review (the agent's follow-up)
+revu --fresh         # drop the saved draft and start the review over
 ```
+
+Your decisions and comments are saved as a draft while you review (`.revu/draft.json`). Quit, close the terminal or
+crash, and the next `revu` puts them back on the same hunks. Writing the review removes the draft.
+
+Long lines wrap (`↪`) instead of being cut off. While typing a comment: `←` `→` `Home` `End`, `ctrl-w` deletes a word,
+`ctrl-u` / `ctrl-k` delete to the start / end. Pasting text with line breaks does not submit the comment.
 
 In review-only mode nothing in the repo changes; `w` only writes the review.
 
@@ -131,6 +139,8 @@ merge-base), so anything `main` gained since then stays out of the way. Any bran
 - **Reject** reverts the hunk in the working tree and the index, so the revert is staged as a new change: commit it
   (or let the agent do it while it addresses your notes).
 - The review records the base, and the feedback tells the agent it was a branch review.
+- For the next round, `revu --since-review` shows only what the agent changed after your review, not the whole branch
+  again.
 
 | Key | Action |
 |---|---|
@@ -163,6 +173,10 @@ revu show <id>...        # diff of hunks
 revu accept <id>...      # stage hunks       (or --file PATH, --all)
 revu reject <id>...      # revert hunks      (or --file PATH, --all)
 revu list --base main    # any command with --base (before or after it) works on the whole branch
+revu list --since-review # only what changed since the last review was written
+revu history             # every review, and which of its files changed since
+revu feedback --id <id>  # print an earlier review (open, replaced or done)
+revu feedback --reopen <id>  # make an earlier review the open one again
 ```
 
 ```console
@@ -198,21 +212,32 @@ original diff saved: .revu/backup-1797002733955.patch
 - Staleness compares a content hash of the working tree (tracked and untracked files, respecting `.gitignore`). Commits
   don't count, so committing the reviewed work keeps the review open; editing or adding files makes it stale.
   `revu feedback` then starts with a **Stale review** warning.
-- Writing a new review while one is still open asks first, and the old one stays in history.
+- Writing a new review while one is still open asks first, and the old one stays in history (`replaced`).
+- Each review also keeps the **modification time and MD5** of every file it covered
+  (`.revu/history/<id>.json`). `revu history` and `revu feedback --id <id>` use them to say exactly which files changed
+  since; a file that was only touched (same content) does not count.
 
 ## Safety
 
 - Nothing touches the repo until you press `w` and confirm, or an agent runs `accept` / `reject`.
 - Branch reviews never rewrite commits: rejected hunks become a new, staged change on top.
 - Before applying, the full original diff is saved to `.revu/backup-<time>.patch`.
-- Rejected untracked files are moved to `.revu/trash/<time>/`, not deleted.
+- Rejected untracked files are moved to `.revu/trash/<time>/`, not deleted. Rejected binary changes are copied there
+  before being reverted (a patch cannot hold them).
+- The reviewer stamps every file it shows (modification time and MD5). If a file changes while you review (say the agent
+  is still editing), pressing `w` leaves that file alone and says so; the feedback lists it under **Not applied**.
+- While a merge has unresolved conflicts, revu refuses to review and names the conflicted files.
 - `.revu/` is added to `.git/info/exclude`, so it never shows up in `git status` or in reviews.
 
 ## Development
 
 ```bash
 cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
 ```
+
+CI runs the same three on Linux and macOS for every pull request.
 
 The tests drive the real binary against temporary git repositories: hunk selection, staging and reverting, and the
 review lifecycle.

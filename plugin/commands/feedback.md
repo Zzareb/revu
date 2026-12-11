@@ -10,7 +10,9 @@ The user reviewed your changes in **revu**, a terminal diff reviewer, and left f
    - Exit code 3 means there is no open review: tell the user to run `revu` in their terminal
      and press `w`, then stop.
    - If the output starts with **Stale review**, files changed after the review was written;
-     re-read the code before trusting line numbers.
+     re-read the code before trusting line numbers. **Changed since this review** names the files.
+   - A **Not applied** section lists files that changed while the user was reviewing: their
+     decisions were not applied. Ask the user before acting on those.
 2. Their decisions are already applied:
    - Accepted hunks are **staged**. Leave them alone unless a comment asks for a change.
    - Rejected hunks were **reverted**. Do not reapply them as they were.

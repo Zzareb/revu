@@ -11,7 +11,10 @@ When the user says they reviewed your changes (or asks you to check the review):
 1. Run `revu feedback`. It prints the open review as markdown.
    - Exit code 3 means there is no open review. Tell the user; do not guess.
    - If it starts with **Stale review**, files changed after it was written:
-     re-read the code before trusting line numbers.
+     re-read the code before trusting line numbers. A **Changed since this
+     review** line names exactly which reviewed files changed.
+   - A **Not applied** section lists files that changed while the person was
+     reviewing: their decisions were not applied, so ask before acting on them.
 2. The person's decisions are already applied:
    - accepted hunks are **staged**: leave them unless a comment asks for a change;
    - rejected hunks were **reverted**: do not reapply them as they were.
@@ -52,9 +55,15 @@ uncommitted edits, the revert stays in the working tree only: revu prints a
 warning (and lists the file under `unstaged` in `--json`), so stage it with
 `git add -p` before committing.
 
-### Check state
+### Check state and earlier reviews
 
 `revu status` (or `revu status --json`) shows how many unstaged hunks exist
 and whether a review is `none`, `open`, `stale` or `done`.
+
+`revu history` lists every review (open, stale, replaced, done) and which of
+its files changed since. `revu feedback --id <id>` prints an earlier review;
+`revu feedback --reopen <id>` makes it the open review again, only when the
+user asks. `--since-review` on any command limits it to what changed since the
+last review was written.
 
 Never run plain `revu` without a subcommand: it opens the interactive UI, which is for the person.
