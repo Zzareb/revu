@@ -175,7 +175,25 @@ fn the_file_list_can_be_filtered_and_decided_files_hidden() {
     assert_eq!(a.visible_files().len(), 3);
     key(&mut a, KeyCode::Char('a')); // accept src/one.rs, move on
     key(&mut a, KeyCode::Char('h'));
-    assert_eq!(a.visible_files(), vec![1, 2]);
+    // Listed by directory: docs/ before src/.
+    assert_eq!(a.visible_files(), vec![2, 1]);
+}
+
+#[test]
+fn the_file_list_is_a_tree_and_upper_case_decides_a_directory() {
+    let mut a = app(THREE_FILES);
+    let out = screen(&mut a, 100, 15);
+    let list: Vec<&str> = out.lines().map(|l| l.split('│').nth(1).unwrap_or("").trim_end()).collect();
+    let at = |s: &str| list.iter().position(|l| l.ends_with(s) || l.contains(&format!("{s} "))).unwrap_or(99);
+    assert!(at("docs/") < at("three.md") && at("three.md") < at("src/"), "{out}");
+    assert!(at("src/") < at("one.rs") && at("one.rs") < at("two.rs"), "{out}");
+    assert!(!list.iter().any(|l| l.contains("src/one.rs")), "names are shown without their directory: {out}");
+    // In the file list, A accepts every file of the current file's directory.
+    key(&mut a, KeyCode::Tab);
+    key(&mut a, KeyCode::Char('A'));
+    assert_eq!(a.review.counts_for(0).2, 0);
+    assert_eq!(a.review.counts_for(1).2, 0);
+    assert_eq!(a.review.counts_for(2).2, 1, "docs/ is untouched");
 }
 
 #[test]
@@ -288,4 +306,26 @@ fn tab_in_an_empty_comment_cycles_the_snippets() {
     key(&mut a, KeyCode::Char('!'));
     key(&mut a, KeyCode::Tab);
     assert_eq!(a.input, "needs a test!", "typed text is never replaced");
+}
+
+#[test]
+fn plus_shows_more_of_the_file_around_a_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let text: String =
+        (1..=30).map(|i| if i == 15 { "CHANGED\n".to_string() } else { format!("line {i}\n") }).collect();
+    std::fs::write(dir.path().join("f.txt"), text).unwrap();
+    let d = "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -14,3 +14,3 @@\n line 14\n-line 15\n+CHANGED\n line 16\n";
+    let hl = Highlighter::new("OneHalfDark").unwrap();
+    let mut a = App::new(dir.path().to_path_buf(), Review::new(parse(d.as_bytes())), true, hl);
+    let out = screen(&mut a, 100, 30);
+    assert!(!out.contains("line 12") && !out.contains("line 18"), "{out}");
+    key(&mut a, KeyCode::Char('+'));
+    let out = screen(&mut a, 100, 30);
+    for n in [9, 13, 17, 21] {
+        assert!(out.contains(&format!("line {n} ")), "line {n} missing:\n{out}");
+    }
+    assert!(!out.contains("line 8 ") && !out.contains("line 22"), "{out}");
+    key(&mut a, KeyCode::Char('-'));
+    let out = screen(&mut a, 100, 30);
+    assert!(!out.contains("line 12"), "{out}");
 }
