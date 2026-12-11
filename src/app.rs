@@ -345,8 +345,13 @@ impl App {
                 Decision::Reject => "rejected",
                 _ => "reset",
             };
-            self.message =
-                Some(format!("Lines {}–{} {what}; the rest of the hunk keeps its decision.", from + 1, to + 1));
+            let lines = &self.review.files[f].hunks[h].lines;
+            let span = if from == to {
+                line_label(&lines[from])
+            } else {
+                format!("{} to {}", line_label(&lines[from]), line_label(&lines[to]))
+            };
+            self.message = Some(format!("{span} {what}; the rest of the hunk keeps its decision."));
             return;
         }
         let h = self.current_hunk();

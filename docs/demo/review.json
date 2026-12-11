@@ -1,0 +1,8 @@
+[["sleep",0.6],["type","revu"],["sleep",0.4],["key","enter"],["sleep",2.2],
+ ["key","j"],["sleep",0.25],["key","j"],["sleep",0.25],["key","j"],["sleep",0.25],["key","j"],["sleep",0.8],
+ ["key","v"],["sleep",0.9],["key","r"],["sleep",1.4],
+ ["key","c"],["sleep",0.6],["type","no debug prints, use logging"],["sleep",0.5],["key","enter"],["sleep",1.2],
+ ["key","j"],["sleep",0.3],["key","v"],["sleep",0.5],["key","G"],["sleep",1.0],["key","a"],["sleep",1.6],
+ ["key","J"],["sleep",1.2],["key","a"],["sleep",1.2],
+ ["key","C"],["sleep",0.5],["type","Add a test for describe() too"],["sleep",0.4],["key","enter"],["sleep",1.2],
+ ["key","w"],["sleep",1.6],["key","y"],["sleep",3.5]]

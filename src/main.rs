@@ -28,14 +28,17 @@ THE LOOP
   1. Your agent edits your code.
   2. Run `revu` (no command) and step through every hunk:
      a accept, r reject, c comment on a line, C overall note.
+     v selects lines, so a/r/c apply to just those lines.
   3. Press w to write:
      - accepted hunks are staged (git add),
      - rejected hunks are reverted (new files go to .revu/trash/),
      - your notes become the open review in .revu/feedback.md.
   4. Tell the agent to act on it. In Claude Code: /revu:feedback.
      Any other agent: \"Run `revu feedback` and address the review.\"
-     It fixes what you flagged and closes the review with `revu feedback --done <id>`.
-  5. Run `revu` again to review only the follow-up.
+     It fixes what you flagged, answers each item (`revu reply <n> ...`) and
+     closes the review with `revu feedback --done <id>`.
+  5. Run `revu` again to review only the follow-up; press i for its answers.
+     Changed your mind about a write? `revu undo`.
 
 BRANCH REVIEWS
   `revu --base main` reviews everything the current branch changes compared to
@@ -43,6 +46,10 @@ BRANCH REVIEWS
   the branch split off (the merge-base), so what main gained since stays out.
   Accept only approves; reject reverts the hunk and stages the revert as a new
   change to commit. Commits are never rewritten.
+
+SETTINGS
+  .revu.toml at the repo root (or ~/.config/revu/config.toml): theme, context,
+  ignore (files never shown or changed) and accept (accepted in advance).
 
 FOR AGENTS AND SCRIPTS
   The commands below let an agent list hunks by id, show them, accept or reject
@@ -57,8 +64,12 @@ KEYS (press ? in the reviewer)
   n N            next / prev hunk       J K / -> <-    next / prev file
   a r            accept / reject hunk   A R            accept / reject file
   u              reset to pending       Tab            focus the file list
+  v              select lines (a r u c then apply to them only)
   c              comment on line        x              delete comment
-  C              overall note           t              cycle theme
+  C              overall note           i              the agent's replies
+  /              search (file list: filter)  s         side by side
+  h              hide decided files     L              reload from disk
+  t              cycle theme
   w              write                  q              quit without writing
 
 EXAMPLES
@@ -67,11 +78,17 @@ EXAMPLES
   revu --base main               review the whole branch since it left main
   revu --since-review            review only what changed since the last review
   revu --fresh                   drop the saved draft and start over
+  revu --watch                   reload by itself while the agent edits
   revu --staged                  review what's staged (review-only)
   revu -- HEAD~1                 any git diff arguments (review-only)
   revu list --json               agents: hunks with their ids
   revu reject 3fa2 --file a.rs   agents: revert one hunk and a whole file
   revu feedback                  agents: read the open review
+  revu reply 2 \"used logging\"    agents: answer item 2 of the review
+  revu undo                      put back what the last write changed
+  revu commit                    commit what is staged, message from the review
+  revu export                    post the review on the GitHub pull request
+  revu clean --dry-run           what old backups and reviews would go
   revu status                    pending changes and review state
   revu history                   every review, and which files changed since
   revu feedback --id 1797002733  read an earlier review
@@ -79,7 +96,7 @@ EXAMPLES
 SAFETY
   Before changing anything, revu saves the full diff to .revu/backup-<time>.patch.
   Rejected new files are moved to .revu/trash/, never deleted, and rejected binary
-  changes are copied there first. Files that change while you review are left
+  changes are copied there first. `revu undo` restores the files of the last change. Files that change while you review are left
   alone when you write. Your review in progress is kept as a draft until you
   write it. Review-only modes (--staged, git diff arguments) never touch the
   repository.
