@@ -252,6 +252,17 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Exit 1 if staged changes were not accepted in revu (for a pre-commit hook)
+    ///
+    /// Each file revu stages on an accept is remembered as it was staged. A staged
+    /// file whose content differs (staged with `git add`, or edited and re-added
+    /// since) is listed. Files `.revu.toml` ignores are not checked.
+    #[command(after_long_help = "Pre-commit hook (.git/hooks/pre-commit):\n  #!/bin/sh\n  exec revu check")]
+    Check {
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
     /// Explain a hunk to the reviewer: why you made the change
     ///
     /// The note shows above the hunk in the reviewer and in `revu show`, until the
@@ -394,6 +405,7 @@ impl Cmd {
             Cmd::History { .. } => "history",
             Cmd::Reply { .. } => "reply",
             Cmd::Annotate { .. } => "annotate",
+            Cmd::Check { .. } => "check",
             Cmd::Undo { .. } => "undo",
             Cmd::Commit { .. } => "commit",
             Cmd::Export { .. } => "export",
@@ -532,6 +544,23 @@ fn run() -> Result<i32> {
             }
             println!("revu: {verb} {} item(s), {} KB.", c.removed.len(), c.bytes / 1024);
             Ok(0)
+        }
+        Some(Cmd::Check { json }) => {
+            let missing: Vec<String> =
+                revu::approved::unreviewed(&root)?.into_iter().filter(|p| !config.ignored(p)).collect();
+            if *json {
+                println!("{}", serde_json::json!({ "ok": missing.is_empty(), "unreviewed": missing }));
+            } else if missing.is_empty() {
+                println!("revu: every staged change was reviewed.");
+            } else {
+                eprintln!("revu: staged but not reviewed in revu:");
+                missing.iter().for_each(|p| eprintln!("  {p}"));
+                eprintln!(
+                    "Unstage them (`git restore --staged <file>`), review them with `revu` and accept them, \
+                     or commit with --no-verify."
+                );
+            }
+            Ok(if missing.is_empty() { 0 } else { 1 })
         }
         Some(Cmd::Annotate { id, text, json }) => cli::annotate(&root, &load()?, id, &text.join(" "), *json),
         Some(Cmd::Reply { item, text, id, json }) => cli::reply(&root, *item, &text.join(" "), id.as_deref(), *json),
