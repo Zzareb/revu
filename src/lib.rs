@@ -2,6 +2,7 @@ pub mod app;
 pub mod apply;
 pub mod cli;
 pub mod diff;
+pub mod draft;
 pub mod feedback;
 pub mod highlight;
 pub mod review;

@@ -84,3 +84,32 @@ fn long_comments_wrap_on_screen() {
     let out = screen(&mut a, 60, 20);
     assert!(out.contains("END_OF_COMMENT"), "{out}");
 }
+
+const TWO: &str = "diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-a\n+A\n@@ -9 +9 @@\n-b\n+B\n";
+const SECOND_ONLY: &str = "diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -9 +9 @@\n-b\n+B\n";
+
+#[test]
+fn a_draft_comes_back_on_the_same_hunks() {
+    use revu::cli::hunk_ids;
+    use revu::draft;
+    use revu::review::Decision;
+
+    let mut r = Review::new(parse(TWO.as_bytes()));
+    r.decide(0, 0, Decision::Accept);
+    r.decide(0, 1, Decision::Reject);
+    r.comments.insert((0, 1, Some(1)), "why uppercase?".into());
+    r.note = "overall".into();
+    let d = draft::capture(&r, &hunk_ids(&r.files), "scope").unwrap();
+
+    // Next time the first hunk is gone (e.g. staged): the second keeps its decision and comment.
+    let files = parse(SECOND_ONLY.as_bytes());
+    let ids = hunk_ids(&files);
+    let mut r2 = Review::new(files);
+    let got = draft::restore(&mut r2, &ids, &d);
+    assert_eq!((got.decisions, got.comments, got.dropped), (1, 1, 1));
+    assert_eq!(r2.decisions[0][0], Decision::Reject);
+    assert_eq!(r2.comments[&(0, 0, Some(1))], "why uppercase?");
+    assert_eq!(r2.note, "overall");
+
+    assert!(draft::capture(&Review::new(parse(TWO.as_bytes())), &hunk_ids(&r.files), "s").is_none());
+}

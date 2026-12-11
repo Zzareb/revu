@@ -8,7 +8,7 @@ use revu::diff::Base;
 use revu::highlight::Highlighter;
 use revu::review::{Decision, Review};
 use revu::state::{self, Live};
-use revu::{apply, diff, ui};
+use revu::{apply, diff, draft, ui};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
@@ -116,6 +116,9 @@ struct TuiArgs {
     /// List available themes and exit
     #[arg(long)]
     list_themes: bool,
+    /// Ignore and delete the saved draft of an unfinished review
+    #[arg(long)]
+    fresh: bool,
     /// Extra arguments for `git diff`, after `--` (e.g. `revu -- HEAD~1`). Implies review-only.
     #[arg(last = true)]
     git_args: Vec<String>,
@@ -260,6 +263,7 @@ fn run() -> Result<i32> {
             (t.staged, "--staged"),
             (t.theme.is_some(), "--theme"),
             (t.list_themes, "--list-themes"),
+            (t.fresh, "--fresh"),
             (!t.git_args.is_empty(), "`-- <git args>`"),
         ];
         if let Some((_, flag)) = tui_only.iter().find(|(set, _)| *set) {
@@ -328,9 +332,23 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
         bail!("the reviewer needs an interactive terminal (agents: see `revu guide`)");
     }
     let hl = Highlighter::new(cli.tui.theme.as_deref().unwrap_or("OneHalfDark"))?;
+    let scope = format!(
+        "base={} args={:?} U={} untracked={}",
+        base.as_ref().map_or("-", |b| b.name.as_str()),
+        cli.tui.git_args,
+        cli.context,
+        !cli.no_untracked
+    ) + if cli.tui.staged { " staged" } else { "" };
+    let ids = cli::hunk_ids(&files);
     let mut review = Review::new(files);
     review.base = base;
     review.stamp(&root);
+    let mut restored = None;
+    if cli.tui.fresh {
+        draft::discard(&root);
+    } else if let Some(d) = draft::load(&root).filter(|d| d.scope == scope) {
+        restored = Some((draft::restore(&mut review, &ids, &d), d.saved));
+    }
     let branch = review.base.is_some();
     let mut app = App::new(root, review, can_apply, hl);
     if let Ok((Some(st), live @ (Live::Open | Live::Stale))) = state::live(&app.root) {
@@ -340,6 +358,16 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
         };
         app.open_review = Some(format!("{} review from {}{changed}", live.as_str(), state::ago(st.created)));
     }
+    if let Some((r, saved)) = restored {
+        let dropped = if r.dropped > 0 { format!(", {} no longer match the code", r.dropped) } else { String::new() };
+        app.message = Some(format!(
+            "Resumed your draft from {}: {} decision(s), {} comment(s){dropped}. (revu --fresh starts over)",
+            state::ago(saved),
+            r.decisions,
+            r.comments
+        ));
+    }
+    let mut last_draft = draft::capture(&app.review, &ids, &scope);
 
     let mut terminal = ratatui::init();
     // Pasted text arrives as one event, so a pasted line break can't submit a comment.
@@ -356,6 +384,12 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
                 Event::Paste(text) => app.paste(&text),
                 _ => {}
             }
+            // Keep the review in progress on disk, so quitting or a crash does not lose it.
+            let now = draft::capture(&app.review, &ids, &scope);
+            if now != last_draft {
+                draft::save(&app.root, now.as_ref())?;
+                last_draft = now;
+            }
         }
     })();
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
@@ -363,11 +397,16 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
 
     match result? {
         Exit::Quit => {
-            println!("revu: quit without writing.");
+            if app.review.dirty() {
+                println!("revu: quit without writing. Your draft is kept: run revu to resume it, or revu --fresh to start over.");
+            } else {
+                println!("revu: quit without writing.");
+            }
             Ok(0)
         }
         Exit::Write => {
             let out = apply::write(&app.root, &app.review, can_apply)?;
+            draft::discard(&app.root);
             let rel = |p: &std::path::Path| p.strip_prefix(&app.root).unwrap_or(p).display().to_string();
             if branch {
                 println!(
