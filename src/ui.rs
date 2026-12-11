@@ -137,6 +137,10 @@ fn pad(spans: &mut Vec<Span<'static>>, used: usize, width: usize, bg: Color) {
 pub fn render(f: &mut Frame, app: &mut App) {
     let pal = palette(app);
     let area = f.area();
+    app.hits = Default::default();
+    // The hunk under the cursor counts as seen.
+    let here = (app.file, app.current_hunk());
+    app.seen.insert(here);
     f.render_widget(Block::new().style(Style::new().bg(pal.bg).fg(pal.fg)), area);
     let [top, main, bottom] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1)]).areas(area);
@@ -192,13 +196,14 @@ fn top_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
         Span::styled(format!(" {} {r} ", pal.icons.no), Style::new().fg(pal.del_fg)),
         Span::styled(format!(" {} {p} ", pal.icons.todo), Style::new().fg(pal.dim)),
         Span::styled(format!("  {}/{} reviewed", a + r, total), Style::new().fg(pal.dim)),
+        Span::styled(format!(" · {}/{} seen", app.seen_counts().0, app.seen_counts().1), Style::new().fg(pal.dim)),
     ]);
     f.render_widget(Paragraph::new(Line::from(spans)), area);
     let theme = Span::styled(format!("{}  ? help ", app.hl.name()), Style::new().fg(pal.dim));
     f.render_widget(Paragraph::new(Line::from(theme)).right_aligned(), area);
 }
 
-fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
+fn file_list(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
     let inner_w = area.width.saturating_sub(2) as usize;
     let visible = app.visible_files();
     let items: Vec<ListItem> = visible
@@ -222,7 +227,15 @@ fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
             let new_marker = if file.kind == FileKind::Untracked { pal.add_fg } else { pal.fg };
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{icon} "), Style::new().fg(color)),
-                Span::styled(name, Style::new().fg(new_marker)),
+                // Files not looked at in full yet stand out, like unread mail.
+                Span::styled(
+                    name,
+                    if app.file_seen(i) {
+                        Style::new().fg(new_marker)
+                    } else {
+                        Style::new().fg(new_marker).add_modifier(Modifier::BOLD)
+                    },
+                ),
                 Span::raw(gap),
                 Span::styled(counts, Style::new().fg(pal.dim)),
             ]))
@@ -244,6 +257,9 @@ fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
         List::new(items).block(block).highlight_style(Style::new().bg(pal.cursor_bg).add_modifier(Modifier::BOLD));
     let mut state = ListState::default().with_selected(visible.iter().position(|&f| f == app.file));
     f.render_stateful_widget(list, area, &mut state);
+    app.hits.list = area;
+    app.hits.list_offset = state.offset();
+    app.hits.list_files = visible;
 }
 
 fn badge(pal: Palette, d: Decision) -> Span<'static> {
@@ -501,6 +517,8 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
     let total = file.hunks.len();
     let parts: Vec<Vec<Option<(usize, usize)>>> = file.hunks.iter().map(crate::highlight::changed_parts).collect();
     let mut lines: Vec<Line> = Vec::new();
+    // The row each drawn line belongs to, for mouse clicks.
+    let mut line_rows: Vec<usize> = Vec::new();
     let (mut cur_start, mut cur_end) = (0, 0);
     for (ri, row) in rows.iter().enumerate() {
         let is_cursor = ri == app.cursor;
@@ -566,6 +584,7 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
         if is_cursor {
             cur_end = lines.len() - 1;
         }
+        line_rows.resize(lines.len(), ri);
     }
 
     // Keep the cursor (and its comment) on screen, with a little context.
@@ -582,6 +601,8 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
     let end = (app.scroll + height).min(lines.len());
     let visible = lines[app.scroll..end].to_vec();
     f.render_widget(Paragraph::new(visible), inner);
+    app.hits.diff = inner;
+    app.hits.diff_rows = line_rows[app.scroll..end].to_vec();
 }
 
 fn key_hints(pal: Palette, keys: &[(&str, &str)]) -> Vec<Span<'static>> {

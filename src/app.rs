@@ -68,6 +68,12 @@ pub struct App {
     pub hl: Highlighter,
     /// Interface colors from `[colors]` in the config, over the theme's.
     pub colors: crate::config::Colors,
+    /// Where things were drawn, to map mouse clicks back to them.
+    pub hits: Hits,
+    /// Hunks the cursor has been on, by (file, hunk): "seen", whatever the decision.
+    pub seen: std::collections::HashSet<(usize, usize)>,
+    /// Comment snippets from the config, inserted with Tab in an empty comment.
+    pub snippets: Vec<String>,
     /// The agent's notes on hunks (`revu annotate`), by (file, hunk).
     pub notes: HashMap<(usize, usize), String>,
     pub icons: crate::config::Icons,
@@ -92,7 +98,68 @@ pub struct App {
     cache: HashMap<usize, Rc<Vec<Vec<Spans>>>>,
 }
 
+/// Screen areas of the last frame, for the mouse.
+#[derive(Debug, Default, Clone)]
+pub struct Hits {
+    /// The file list (with its border), the index of its first visible entry, and the files it shows.
+    pub list: ratatui::layout::Rect,
+    pub list_offset: usize,
+    pub list_files: Vec<usize>,
+    /// The inside of the diff pane, and the row (`rows()` index) drawn on each of its lines.
+    pub diff: ratatui::layout::Rect,
+    pub diff_rows: Vec<usize>,
+}
+
+fn inside(r: ratatui::layout::Rect, x: u16, y: u16) -> bool {
+    x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+}
+
 impl App {
+    /// A mouse event: wheel scrolls the pane under it, a click selects a file or a line.
+    pub fn mouse(&mut self, ev: ratatui::crossterm::event::MouseEvent) {
+        use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+        if self.mode != Mode::Normal {
+            return;
+        }
+        let (x, y) = (ev.column, ev.row);
+        let in_list = inside(self.hits.list, x, y);
+        match ev.kind {
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let down = ev.kind == MouseEventKind::ScrollDown;
+                if in_list {
+                    self.step_file(down);
+                } else {
+                    self.set_cursor(self.cursor as isize + if down { 3 } else { -3 });
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) if in_list => {
+                let i = (y - self.hits.list.y) as usize;
+                if let Some(&f) = i.checked_sub(1).and_then(|i| self.hits.list_files.get(self.hits.list_offset + i)) {
+                    self.goto_file(f);
+                }
+                self.focus = Focus::Diff;
+            }
+            MouseEventKind::Down(MouseButton::Left) if inside(self.hits.diff, x, y) => {
+                if let Some(&r) = self.hits.diff_rows.get((y - self.hits.diff.y) as usize) {
+                    self.set_cursor(r as isize);
+                }
+                self.focus = Focus::Diff;
+            }
+            _ => {}
+        }
+    }
+
+    /// (seen, total) hunks.
+    pub fn seen_counts(&self) -> (usize, usize) {
+        let total = self.review.files.iter().map(|f| f.hunks.len()).sum();
+        (self.seen.len(), total)
+    }
+
+    /// Whether every hunk of `file` has been seen.
+    pub fn file_seen(&self, file: usize) -> bool {
+        (0..self.review.files[file].hunks.len()).all(|h| self.seen.contains(&(file, h)))
+    }
+
     pub fn new(root: PathBuf, review: Review, can_apply: bool, hl: Highlighter) -> Self {
         App {
             root,
@@ -110,6 +177,9 @@ impl App {
             hl,
             colors: Default::default(),
             notes: HashMap::new(),
+            hits: Hits::default(),
+            seen: Default::default(),
+            snippets: Vec::new(),
             icons: Default::default(),
             open_review: None,
             stale: false,
@@ -126,6 +196,7 @@ impl App {
 
     /// Swap in a freshly loaded review, staying on the same file when it is still there.
     pub fn replace_review(&mut self, review: Review) {
+        self.seen.clear();
         let path = self.review.files.get(self.file).map(|f| f.path.clone());
         self.review = review;
         self.cache.clear();
@@ -486,6 +557,15 @@ impl App {
     fn edit_input(&mut self, key: KeyEvent, ctrl: bool) -> Option<String> {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
+            // Tab: the next comment snippet, while the text is empty or still a snippet.
+            KeyCode::Tab if matches!(self.mode, Mode::Comment(_) | Mode::Note) && !self.snippets.is_empty() => {
+                let at = self.snippets.iter().position(|s| *s == self.input);
+                if self.input.is_empty() || at.is_some() {
+                    let next = at.map_or(0, |i| (i + 1) % self.snippets.len());
+                    self.input = self.snippets[next].clone();
+                    self.caret = self.input.len();
+                }
+            }
             KeyCode::Enter => {
                 self.mode = Mode::Normal;
                 self.caret = 0;

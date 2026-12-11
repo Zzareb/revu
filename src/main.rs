@@ -1,6 +1,8 @@
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
-use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind,
+};
 use ratatui::crossterm::execute;
 use revu::app::{App, Exit};
 use revu::cli::{self, Selection};
@@ -637,9 +639,15 @@ fn tui(
     }
     let mut last_draft = draft::capture(&app.review, &ids, &scope);
 
+    app.snippets = config.snippets.clone();
     let mut terminal = ratatui::init();
     // Pasted text arrives as one event, so a pasted line break can't submit a comment.
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    if config.mouse {
+        let _ = execute!(std::io::stdout(), EnableMouseCapture);
+    }
+    // --watch: when the agent's edits stop, ring once.
+    let mut quiet_since: Option<std::time::Instant> = None;
     let status = |root: &std::path::Path| diff::git_bytes(root, &["status", "--porcelain", "-z"]).unwrap_or_default();
     let mut last_status = status(&app.root);
     let mut last_check = std::time::Instant::now();
@@ -652,10 +660,14 @@ fn tui(
                     Event::Key(k) if k.kind == KeyEventKind::Press => match app.handle_key(k) {
                         Some(Exit::Reload) => reload = true,
                         Some(Exit::Edit(path, line)) => {
+                            let _ = execute!(std::io::stdout(), DisableMouseCapture);
                             ratatui::restore();
                             let res = open_editor(&app.root, &path, line);
                             terminal = ratatui::init();
                             let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+                            if config.mouse {
+                                let _ = execute!(std::io::stdout(), EnableMouseCapture);
+                            }
                             terminal.clear()?;
                             match res {
                                 Err(e) => app.message = Some(format!("Editor: {e:#}")),
@@ -667,6 +679,7 @@ fn tui(
                         None => {}
                     },
                     Event::Paste(text) => app.paste(&text),
+                    Event::Mouse(m) => app.mouse(m),
                     _ => {}
                 }
             } else if can_reload && !app.stale && last_check.elapsed() >= std::time::Duration::from_secs(2) {
@@ -678,9 +691,18 @@ fn tui(
                     app.stale = true;
                     if cli.tui.watch {
                         reload = true;
+                        quiet_since = Some(std::time::Instant::now());
                     } else {
                         app.message = Some("Files changed on disk. Press L to reload; your decisions are kept.".into());
                     }
+                } else if quiet_since.is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(8)) {
+                    // Nothing changed for a while after the agent's edits: it is probably done.
+                    quiet_since = None;
+                    use std::io::Write;
+                    let mut out = std::io::stdout();
+                    let _ = write!(out, "\x07\x1b]9;revu: the agent stopped editing\x07");
+                    let _ = out.flush();
+                    app.message = Some("No changes for 8 s: the agent seems done.".into());
                 }
             }
             if reload {
@@ -729,7 +751,7 @@ fn tui(
             }
         }
     })();
-    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste, DisableMouseCapture);
     ratatui::restore();
 
     match result? {

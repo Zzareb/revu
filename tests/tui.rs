@@ -237,3 +237,55 @@ fn e_opens_the_line_under_the_cursor_in_the_editor() {
     key(&mut a, KeyCode::Char('j'));
     assert_eq!(a.handle_key(e), Some(Exit::Edit("x.rs".into(), 11)));
 }
+
+const TWO_FILES: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n@@ -20,2 +20,2 @@\n x\n-y\n+Y\ndiff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-old\n+new\n";
+
+fn click(a: &mut App, kind: ratatui::crossterm::event::MouseEventKind, x: u16, y: u16) {
+    a.mouse(ratatui::crossterm::event::MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE });
+}
+
+#[test]
+fn the_mouse_selects_files_and_lines_and_scrolls() {
+    use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+    let mut a = app(TWO_FILES);
+    let out = screen(&mut a, 100, 20);
+    // Click the line showing "TWO".
+    let y = out.lines().position(|l| l.contains("TWO")).unwrap() as u16;
+    click(&mut a, MouseEventKind::Down(MouseButton::Left), 60, y);
+    let row = a.current_row();
+    assert!(matches!(row, revu::app::Row::Line(0, 2)), "{row:?}");
+    // Click b.rs in the file list.
+    let y = out.lines().position(|l| l.contains("b.rs")).unwrap() as u16;
+    click(&mut a, MouseEventKind::Down(MouseButton::Left), 3, y);
+    assert_eq!(a.file, 1);
+    // The wheel over the list goes to the other file.
+    screen(&mut a, 100, 20);
+    click(&mut a, MouseEventKind::ScrollUp, 3, 5);
+    assert_eq!(a.file, 0);
+}
+
+#[test]
+fn hunks_count_as_seen_once_the_cursor_was_on_them() {
+    let mut a = app(TWO_FILES);
+    let out = screen(&mut a, 100, 20);
+    assert!(out.contains("1/3 seen"), "{out}");
+    key(&mut a, KeyCode::Char('n'));
+    let out = screen(&mut a, 100, 20);
+    assert!(out.contains("2/3 seen"), "{out}");
+    assert!(a.file_seen(0) && !a.file_seen(1));
+}
+
+#[test]
+fn tab_in_an_empty_comment_cycles_the_snippets() {
+    let mut a = app(TWO_FILES);
+    a.snippets = vec!["nit: ".into(), "needs a test".into()];
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('c'));
+    key(&mut a, KeyCode::Tab);
+    assert_eq!(a.input, "nit: ");
+    key(&mut a, KeyCode::Tab);
+    assert_eq!(a.input, "needs a test");
+    key(&mut a, KeyCode::Char('!'));
+    key(&mut a, KeyCode::Tab);
+    assert_eq!(a.input, "needs a test!", "typed text is never replaced");
+}
