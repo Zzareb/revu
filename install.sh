@@ -19,8 +19,9 @@ usage() {
   cat <<USAGE
 Usage: install.sh [--no-plugin]
 
-Builds and installs revu with cargo, then registers the revu plugin
-with Claude Code if the \`claude\` command is available.
+Builds and installs revu with cargo. If Claude Code is found (on PATH or
+where its installers put it), installs the revu plugin, updates it when
+the installed version is older, or leaves it alone when it is current.
 
   --no-plugin   install only the revu binary
   -h, --help    show this help
@@ -80,17 +81,55 @@ case ":$PATH:" in
 esac
 
 # --- Claude Code plugin -----------------------------------------------------
+# Find the Claude Code CLI: on PATH first, then where its installers put it.
+find_claude() {
+  if command -v claude >/dev/null 2>&1; then command -v claude; return 0; fi
+  local c
+  for c in "$HOME/.claude/local/claude" "$HOME/.local/bin/claude" \
+           "$HOME/.npm-global/bin/claude" "$HOME/.bun/bin/claude" \
+           /opt/homebrew/bin/claude /usr/local/bin/claude; do
+    if [ -x "$c" ]; then printf '%s\n' "$c"; return 0; fi
+  done
+  return 1
+}
+
+# Print the installed revu plugin as "<version> <enabled>", or nothing.
+installed_plugin() {
+  "$CLAUDE" plugin list --json 2>/dev/null | tr -d ' \n\t' |
+    grep -o '{"id":"revu@revu"[^}]*}' | head -n1 |
+    sed -e 's/.*"version":"\([^"]*\)".*"enabled":\([a-z]*\).*/\1 \2/' -e 't' -e 's/.*/unknown true/'
+}
+
 if [ "$WITH_PLUGIN" = 1 ]; then
-  if command -v claude >/dev/null; then
-    say "Adding the revu plugin to Claude Code"
-    if claude plugin marketplace list 2>/dev/null | grep -qw revu; then
-      claude plugin marketplace update revu || warn "could not update the revu marketplace"
+  want="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$SRC/plugin/.claude-plugin/plugin.json" | head -n1)"
+  if CLAUDE="$(find_claude)"; then
+    say "Found Claude Code: $CLAUDE ($("$CLAUDE" --version 2>/dev/null | head -n1))"
+    read -r have enabled <<<"$(installed_plugin)" || true
+    if "$CLAUDE" plugin marketplace list 2>/dev/null | grep -qw revu; then
+      "$CLAUDE" plugin marketplace update revu >/dev/null || warn "could not update the revu marketplace"
     else
-      claude plugin marketplace add "$SRC" || warn "could not add the revu marketplace"
+      "$CLAUDE" plugin marketplace add "$SRC" >/dev/null || warn "could not add the revu marketplace"
     fi
-    claude plugin install revu@revu || warn "could not install the plugin; in Claude Code run: /plugin install revu@revu"
+    if [ -z "${have:-}" ]; then
+      say "Installing the revu plugin ${want:+$want }in Claude Code"
+      "$CLAUDE" plugin install revu@revu || warn "could not install the plugin; in Claude Code run: /plugin install revu@revu"
+    elif [ "$have" = "$want" ]; then
+      say "The revu plugin $have is already installed"
+    else
+      say "Updating the revu plugin from $have to $want"
+      "$CLAUDE" plugin update revu@revu || warn "could not update the plugin; in Claude Code run: /plugin update revu@revu"
+    fi
+    if [ "${enabled:-true}" = false ]; then
+      say "Enabling the revu plugin"
+      "$CLAUDE" plugin enable revu@revu || warn "could not enable the plugin; in Claude Code run: /plugin enable revu@revu"
+    fi
+  elif [ -d "$HOME/.claude" ]; then
+    warn "Claude Code settings were found in ~/.claude, but not the \`claude\` command, so the plugin was skipped.
+Put \`claude\` on your PATH and run this script again, or in Claude Code:
+    /plugin marketplace add $SRC
+    /plugin install revu@revu"
   else
-    warn "Claude Code (\`claude\`) not found, so the plugin was skipped. Later, in Claude Code:
+    warn "Claude Code was not found, so the plugin was skipped. Later, in Claude Code:
     /plugin marketplace add $SRC
     /plugin install revu@revu"
   fi

@@ -47,8 +47,9 @@ cd revu
 ./install.sh
 ```
 
-The script builds and installs the `revu` binary with cargo and, if the `claude` command is found, adds the Claude Code
-plugin. To update later, run `git pull` and then the script again. Options:
+The script builds and installs the `revu` binary with cargo. It then looks for Claude Code (the `claude` command on
+your PATH, or where its installers put it, such as `~/.claude/local/claude`) and checks the installed revu plugin: it
+installs it if missing, updates it if older, enables it if disabled, and leaves it alone if it is current. To update later, run `git pull` and then the script again. Options:
 
 ```bash
 ./install.sh --no-plugin                 # binary only
