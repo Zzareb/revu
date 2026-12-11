@@ -77,6 +77,20 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
         .filter(|(i, f)| review.decisions[*i].iter().any(|d| *d != Decision::Pending) && !out.failed.contains(&f.path))
         .map(|(_, f)| f.path.clone())
         .collect();
+    // What an accept staged counts as reviewed for `revu check` (branch reviews stage nothing).
+    if review.base.is_none() {
+        let accepted: Vec<String> = review
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !picks(review, *i, Decision::Accept).is_empty())
+            .filter(|(_, f)| !out.failed.contains(&f.path))
+            .map(|(_, f)| f.path.clone())
+            .collect();
+        if let Err(e) = crate::approved::record(root, &accepted) {
+            out.errors.push(format!("recording what was accepted for `revu check`: {e:#}"));
+        }
+    }
     if let (Some(snap), false) = (snap, touched.is_empty()) {
         out.undo = crate::undo::record(root, &ts.to_string(), snap, touched).ok().map(|e| e.id);
     }

@@ -86,9 +86,17 @@ REVU_BIN_DIR=/usr/local/bin ./install.sh   # where the binary goes (default ~/.l
 From a clone, `./install.sh` builds that checkout. Windows is not supported yet (revu relies on Unix paths and
 symlinks); WSL works.
 
+### Homebrew, cargo-binstall
+
+```bash
+brew tap zzareb/revu https://github.com/Zzareb/revu && brew install revu
+cargo binstall --git https://github.com/Zzareb/revu revu      # the release binary, no build
+```
+
 ### Manual install
 
-Download a `revu-<target>.tar.gz` from the [releases](https://github.com/Zzareb/revu/releases), or build it:
+Download a `revu-<target>.tar.gz` from the [releases](https://github.com/Zzareb/revu/releases) (each has a signed build
+attestation: `gh attestation verify revu-<target>.tar.gz --repo Zzareb/revu`), or build it:
 
 ```bash
 cargo install --git https://github.com/Zzareb/revu --locked
@@ -347,6 +355,18 @@ original diff saved: .revu/backup-1797002733955.patch
 - Each review also keeps the **modification time and MD5** of every file it covered
   (`.revu/history/<id>.json`). `revu history` and `revu feedback --id <id>` use them to say exactly which files changed
   since; a file that was only touched (same content) does not count.
+
+## Commit only what was reviewed
+
+`revu check` exits 1 when the index holds changes that were not accepted in revu: files staged with `git add`, or
+staged again after an accept. Use it as a pre-commit hook so nothing unreviewed slips into a commit:
+
+```bash
+printf '#!/bin/sh\nexec revu check\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+```
+
+`git commit --no-verify` skips it. Files `.revu.toml` ignores are not checked. With the
+[pre-commit](https://pre-commit.com) framework, use a `local` hook with `entry: revu check` and `pass_filenames: false`.
 
 ## Safety
 
