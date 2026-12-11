@@ -2,40 +2,97 @@
 
 **`git add -p` for the age of coding agents.** Review the changes your AI agent made, hunk by hunk, in your terminal.
 Accept, reject, or comment, then hand the feedback straight back to the agent.
+Works with Claude Code, Codex, Cursor, Gemini CLI, Aider, or any agent that can run a shell command.
 
 ![revu reviewing an agent's changes](docs/screenshot.png)
 
+- [What's a hunk?](#whats-a-hunk)
+- [The loop](#the-loop)
+- [Install](#install)
+- [Reviewing (the TUI)](#reviewing-the-tui)
+- [Using revu from agents](#using-revu-from-agents)
+- [The review file and its lifecycle](#the-review-file-and-its-lifecycle)
+- [Safety](#safety)
+- [Development](#development)
+
 ## What's a hunk?
 
-One block of changed lines in a diff, with a few unchanged lines around it for context. An edit in three places of a file is usually three hunks, and revu lets you keep or undo each one separately.
+One block of changed lines in a diff, with a few unchanged lines around it for context. An edit in three places of a
+file is usually three hunks, and revu lets you keep or undo each one separately.
 
 ## The loop
 
-1. Claude (or any agent) edits your code.
+1. Your agent edits your code.
 2. In another terminal pane, run `revu`. Step through every hunk: **a** accept, **r** reject, **c** comment on a line.
 3. Press **w**:
    - accepted hunks are **staged**,
    - rejected hunks are **reverted** in the working tree (new files go to `.revu/trash/`),
-   - your notes are written to **`.revu/feedback.md`**, formatted for an agent.
-4. Back in Claude Code, run **`/revu:feedback`**. Claude fixes exactly what you flagged and leaves its new edits unstaged.
-5. Run `revu` again to review only the follow-up.
+   - your notes become the **open review**, written for an agent.
+4. Tell the agent to act on it:
+   - Claude Code: **`/revu:feedback`**
+   - any other agent: *"Run `revu feedback` and address the review."*
 
-The app only needs git, so it works with any agent. The plugin is the bridge for Claude Code.
+   It fixes exactly what you flagged, leaves its new edits unstaged, and closes the review with `revu feedback --done`.
+5. Run `revu` again to review only the follow-up.
 
 ## Install
 
+You need **git** and **Rust** ([rustup.rs](https://rustup.rs)). The plugin step needs Claude Code; everything else works without it.
+
+### Quick install
+
 ```bash
-cargo install --path .
+git clone https://github.com/Zzareb/revu
+cd revu
+./install.sh
 ```
 
-Claude Code plugin (from a clone of this repo):
+The script builds and installs the `revu` binary with cargo and, if the `claude` command is found, adds the Claude Code
+plugin. To update later, run `git pull` and then the script again. Options:
+
+```bash
+./install.sh --no-plugin                 # binary only
+REVU_SRC=~/src/revu ./install.sh         # where to clone when run outside a clone
+```
+
+### Manual install
+
+```bash
+cargo install --path . --locked
+```
+
+Then, for Claude Code, either from the terminal:
+
+```bash
+claude plugin marketplace add /path/to/revu
+claude plugin install revu@revu
+```
+
+or inside Claude Code:
 
 ```
-/plugin marketplace add ./path/to/revu
+/plugin marketplace add /path/to/revu
 /plugin install revu@revu
 ```
 
-## Usage
+### Other agents
+
+Add the agent instructions to your project, so any agent knows how to read and close reviews:
+
+```bash
+revu guide >> AGENTS.md      # Codex, Cursor, Gemini CLI, and others that read AGENTS.md
+revu guide >> CLAUDE.md      # Claude Code without the plugin
+```
+
+### Update / uninstall
+
+```bash
+git pull && ./install.sh                 # update
+cargo uninstall revu                     # remove the binary
+claude plugin uninstall revu@revu        # remove the plugin
+```
+
+## Reviewing (the TUI)
 
 ```bash
 revu                 # review working tree changes + untracked files
@@ -45,9 +102,7 @@ revu -- HEAD~1       # any git diff arguments (review-only)
 revu --theme Nord    # see --list-themes; press t to cycle live
 ```
 
-In review-only mode nothing in the repo changes; `w` only writes the feedback file.
-
-## Keys
+In review-only mode nothing in the repo changes; `w` only writes the review.
 
 | Key | Action |
 |---|---|
@@ -67,17 +122,69 @@ In review-only mode nothing in the repo changes; `w` only writes the feedback fi
 | `?` | help |
 | `q` | quit without writing |
 
+## Using revu from agents
+
+Every command is non-interactive and takes `--json`. `revu guide` prints these instructions for agents.
+
+```bash
+revu status              # unstaged hunks + review state (none / open / stale / done)
+revu feedback            # print the open review (markdown)
+revu feedback --done     # close it once every item is addressed
+revu list                # every unstaged hunk with its id
+revu show <id>...        # diff of hunks
+revu accept <id>...      # stage hunks       (or --file PATH, --all)
+revu reject <id>...      # revert hunks      (or --file PATH, --all)
+```
+
+```console
+$ revu list
+21cbbc9f  src/api.ts     @@ -1,5 +1,8 @@  +3 -0
+a0d76eb4  src/api.ts     @@ -8,7 +11,3 @@ export async function getUser(id: string) {  +1 -5
+dc1afcee  src/logger.ts  [new file] @@ -0,0 +1 @@  +1 -0
+$ revu reject a0d7
+reverted 1 hunk(s): a0d76eb4
+original diff saved: .revu/backup-1797002733955.patch
+```
+
+- **Hunk ids** are 8 hex characters; any unique prefix of 4+ works. An id is a hash of the file path and the hunk's own
+  lines (not its line numbers), so it stays valid while other hunks are accepted or rejected. Use the same `-U` for
+  `list` and `accept`/`reject`.
+- **Exit codes:** `0` ok, `1` error, `2` unknown or ambiguous id, `3` no open review.
+- `feedback --json` returns `status`, `id`, `created`, counts, `path` and the `markdown`; `list --json --diff` includes
+  each hunk's patch.
+- Running plain `revu` without a terminal fails with a pointer to `revu guide`, so an agent can't get stuck in the UI.
+
+## The review file and its lifecycle
+
+| State | Meaning | What changes it |
+|---|---|---|
+| `none` | no review written yet | a person presses `w` in the TUI |
+| `open` | waiting for the agent | the agent runs `revu feedback --done` → `done` |
+| `stale` | open, but files changed since it was written: line numbers may be off | undoing the change makes it `open` again |
+| `done` | addressed | the next review written in the TUI → `open` |
+
+- Every review is kept in `.revu/history/<time>.md`. The open one is also at `.revu/feedback.md`; closing it removes
+  that copy, so a finished review is never applied twice.
+- Staleness compares a content hash of the working tree (tracked and untracked files, respecting `.gitignore`). Commits
+  don't count, so committing the reviewed work keeps the review open; editing or adding files makes it stale.
+  `revu feedback` then starts with a **Stale review** warning.
+- Writing a new review while one is still open asks first, and the old one stays in history.
+
 ## Safety
 
-- Nothing touches the repo until you press `w` and confirm.
+- Nothing touches the repo until you press `w` and confirm, or an agent runs `accept` / `reject`.
 - Before applying, the full original diff is saved to `.revu/backup-<time>.patch`.
 - Rejected untracked files are moved to `.revu/trash/<time>/`, not deleted.
-- `.revu/` is added to `.git/info/exclude`, so it never shows up in `git status`.
+- `.revu/` is added to `.git/info/exclude`, so it never shows up in `git status` or in reviews.
 
-## Build & test
+## Development
 
 ```bash
 cargo test
 ```
 
-Rust, [ratatui](https://ratatui.rs), syntax highlighting by [syntect](https://github.com/trishume/syntect) with bat's syntax and theme bundle ([two-face](https://github.com/CosmicHorrorDev/two-face)).
+The tests drive the real binary against temporary git repositories: hunk selection, staging and reverting, and the
+review lifecycle.
+
+Rust, [ratatui](https://ratatui.rs), syntax highlighting by [syntect](https://github.com/trishume/syntect) with bat's
+syntax and theme bundle ([two-face](https://github.com/CosmicHorrorDev/two-face)).

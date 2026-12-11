@@ -50,6 +50,8 @@ pub struct App {
     pub input: String,
     pub message: Option<String>,
     pub hl: Highlighter,
+    /// Set when an earlier review is still open; writing replaces it (it stays in history).
+    pub open_review: Option<String>,
     cache: HashMap<usize, Vec<Vec<Spans>>>,
 }
 
@@ -68,6 +70,7 @@ impl App {
             input: String::new(),
             message: None,
             hl,
+            open_review: None,
             cache: HashMap::new(),
         }
     }
@@ -124,10 +127,14 @@ impl App {
     /// One-line description of what `w` will do.
     pub fn write_summary(&self) -> String {
         let (a, r, _) = self.review.counts();
-        if self.can_apply {
+        let base = if self.can_apply {
             format!("Write? stage {a} hunk(s), revert {r}, feedback → .revu/feedback.md")
         } else {
             "Export feedback to .revu/feedback.md? (review-only: the repo is not changed)".to_string()
+        };
+        match &self.open_review {
+            Some(o) => format!("{base}. Replaces the {o} (kept in .revu/history)"),
+            None => base,
         }
     }
 

@@ -1,0 +1,47 @@
+## Code review with revu
+
+This repository uses **revu**: a person reviews your changes hunk by hunk in a
+terminal UI and leaves feedback for you. Everything below is plain shell; add
+`--json` to any command for machine-readable output.
+
+### Act on review feedback
+
+When the user says they reviewed your changes (or asks you to check the review):
+
+1. Run `revu feedback`. It prints the open review as markdown.
+   - Exit code 3 means there is no open review. Tell the user; do not guess.
+   - If it starts with **Stale review**, files changed after it was written:
+     re-read the code before trusting line numbers.
+2. The person's decisions are already applied:
+   - accepted hunks are **staged**: leave them unless a comment asks for a change;
+   - rejected hunks were **reverted**: do not reapply them as they were.
+3. Address every item: the overall note, each rejected change (follow the
+   reviewer's notes), and each comment on kept changes.
+4. Leave your new edits **unstaged**, so the person reviews exactly them next.
+5. Run `revu feedback --done` to close the review, then summarize what you did
+   per item and suggest the person runs `revu` again.
+
+### Stage or revert hunks yourself
+
+Only when the user asks you to (for example "keep the validation, drop the logging"):
+
+```sh
+revu list                 # every unstaged hunk: <id>  <file>  <@@ header>  +added -removed
+revu show <id>...         # the diff of those hunks
+revu accept <id>...       # stage them          (also: --file PATH, --all)
+revu reject <id>...       # revert them         (also: --file PATH, --all)
+```
+
+- Ids are 8 hex characters; a unique prefix of 4+ works. They stay valid while
+  the hunk's own lines are unchanged, even after other hunks are accepted or
+  rejected. Use the same `-U` value for `list` and `accept`/`reject`.
+- `reject` is destructive for that hunk, but revu saves the full original diff
+  to `.revu/backup-<time>.patch` and moves rejected new files to `.revu/trash/`.
+- Exit codes: 0 ok, 1 error, 2 unknown or ambiguous id, 3 no open review.
+
+### Check state
+
+`revu status` (or `revu status --json`) shows how many unstaged hunks exist
+and whether a review is `none`, `open`, `stale` or `done`.
+
+Never run plain `revu` without a subcommand: it opens the interactive UI, which is for the person.
