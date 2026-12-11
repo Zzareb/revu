@@ -3,6 +3,7 @@
 use crate::diff::{git, git_out, git_stdin, Base, FileDiff, FileKind};
 use crate::feedback;
 use crate::review::{Decision, Review};
+use crate::stamp;
 use crate::state::{self, ReviewState};
 use anyhow::{Context, Result};
 use std::fs;
@@ -49,7 +50,18 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
         fs::write(&p, full)?;
         out.backup = Some(p);
     }
+    // Files edited while the review was open (e.g. by the agent): the hunks the
+    // person saw are not the file's content any more, so leave them alone.
+    let moved = stamp::changed_paths(root, &review.stamps);
     for (i, f) in review.files.iter().enumerate() {
+        if moved.contains(&f.path) && review.decisions[i].iter().any(|d| *d != Decision::Pending) {
+            out.errors.push(format!(
+                "{}: changed after the review was loaded; its decisions were not applied (run revu again)",
+                f.path
+            ));
+            out.failed.push(f.path.clone());
+            continue;
+        }
         if let Err(e) = apply_file(root, &dir, ts, f, &review.decisions[i], review.base.as_ref(), &mut out) {
             out.errors.push(format!("{}: {e:#}", f.path));
             out.failed.push(f.path.clone());
@@ -62,9 +74,13 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
 /// the feedback as the new open review.
 pub fn write(root: &Path, review: &Review, apply_changes: bool) -> Result<Outcome> {
     let mut out = if apply_changes { apply(root, review)? } else { Outcome::default() };
-    let md = feedback::render(review, apply_changes);
+    let mut md = feedback::render(review, apply_changes);
+    if !out.failed.is_empty() {
+        md.push_str(&feedback::not_applied(&out.failed));
+    }
     let base = review.base.as_ref().map(|b| b.name.as_str());
-    out.review = Some(state::record(root, &md, apply_changes, review.counts(), base)?);
+    let stamps = stamp::take_all(root, review.files.iter().map(|f| f.path.as_str()));
+    out.review = Some(state::record(root, &md, apply_changes, review.counts(), base, stamps)?);
     out.feedback = state::feedback_path(root);
     Ok(out)
 }

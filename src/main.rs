@@ -190,7 +190,27 @@ enum Cmd {
         /// Mark the open review as addressed
         #[arg(long)]
         done: bool,
+        /// Print an earlier review (open, replaced or done) instead of the open one.
+        /// Ids come from `revu history`; a unique prefix works.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["done", "reopen"])]
+        id: Option<String>,
+        /// Make an earlier review the open one again (e.g. a done review the agent
+        /// should act on once more)
+        #[arg(long, value_name = "ID", conflicts_with = "done")]
+        reopen: Option<String>,
         /// Machine-readable output (always exits 0; see "status")
+        #[arg(long)]
+        json: bool,
+    },
+    /// List every review written in this repo, and which files changed since each
+    ///
+    /// Each review keeps the modification time and MD5 of the files it covered,
+    /// so this shows which of them changed since. Read one with `revu feedback --id ID`.
+    #[command(
+        after_long_help = "Examples:\n  revu history\n  revu feedback --id 1797002733\n  revu feedback --reopen 1797002733"
+    )]
+    History {
+        /// Machine-readable output
         #[arg(long)]
         json: bool,
     },
@@ -215,6 +235,7 @@ impl Cmd {
             Cmd::Reject(_) => "reject",
             Cmd::Feedback { .. } => "feedback",
             Cmd::Status { .. } => "status",
+            Cmd::History { .. } => "history",
             Cmd::Guide => "guide",
         }
     }
@@ -255,7 +276,9 @@ fn run() -> Result<i32> {
     }
     let root = diff::repo_root()?;
     let conflicts = diff::unmerged(&root)?;
-    if !conflicts.is_empty() && !matches!(cli.cmd, Some(Cmd::Feedback { .. }) | Some(Cmd::Status { .. })) {
+    if !conflicts.is_empty()
+        && !matches!(cli.cmd, Some(Cmd::Feedback { .. } | Cmd::Status { .. } | Cmd::History { .. }))
+    {
         bail!(
             "{} file(s) have unresolved merge conflicts: {}. Resolve them (or `git merge --abort`) before reviewing.",
             conflicts.len(),
@@ -272,7 +295,10 @@ fn run() -> Result<i32> {
         Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json)),
         Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json, base.clone()),
         Some(Cmd::Reject(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Reject, s.json, base.clone()),
-        Some(Cmd::Feedback { done, json }) => cli::feedback(&root, *done, *json),
+        Some(Cmd::Feedback { done, json, id: Some(id), .. }) if !*done => cli::show_review(&root, id, *json),
+        Some(Cmd::Feedback { json, reopen: Some(id), .. }) => cli::reopen(&root, id, *json),
+        Some(Cmd::Feedback { done, json, .. }) => cli::feedback(&root, *done, *json),
+        Some(Cmd::History { json }) => cli::history(&root, *json),
         Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref(), &conflicts),
         Some(Cmd::Guide) => unreachable!(),
     }
@@ -304,10 +330,15 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
     let hl = Highlighter::new(cli.tui.theme.as_deref().unwrap_or("OneHalfDark"))?;
     let mut review = Review::new(files);
     review.base = base;
+    review.stamp(&root);
     let branch = review.base.is_some();
     let mut app = App::new(root, review, can_apply, hl);
     if let Ok((Some(st), live @ (Live::Open | Live::Stale))) = state::live(&app.root) {
-        app.open_review = Some(format!("{} review from {}", live.as_str(), state::ago(st.created)));
+        let changed = match st.changed_files(&app.root) {
+            Some(c) if !c.is_empty() => format!(", {} file(s) changed since", c.len()),
+            _ => String::new(),
+        };
+        app.open_review = Some(format!("{} review from {}{changed}", live.as_str(), state::ago(st.created)));
     }
 
     let mut terminal = ratatui::init();

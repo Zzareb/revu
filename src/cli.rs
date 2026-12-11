@@ -312,6 +312,11 @@ fn review_json(root: &Path, st: Option<&state::ReviewState>, live: Live, with_ma
         if let Some(d) = st.done_at {
             v["done_at"] = json!(d);
         }
+        if let Some(b) = &st.base {
+            v["base"] = json!(b);
+        }
+        v["files"] = json!(st.files.iter().map(|f| &f.path).collect::<Vec<_>>());
+        v["changed_files"] = json!(st.changed_files(root));
         if with_markdown && matches!(live, Live::Open | Live::Stale) {
             v["markdown"] = json!(state::markdown(root, st)?);
         }
@@ -354,6 +359,7 @@ pub fn feedback(root: &Path, done: bool, json_out: bool) -> Result<i32> {
             if live == Live::Stale {
                 print!("{STALE_BANNER}");
             }
+            print_changed(root, &st);
             print!("{}", state::markdown(root, &st)?);
             Ok(0)
         }
@@ -370,6 +376,93 @@ pub fn feedback(root: &Path, done: bool, json_out: bool) -> Result<i32> {
             Ok(EXIT_NO_REVIEW)
         }
     }
+}
+
+/// A note listing the reviewed files whose content changed since the review.
+fn print_changed(root: &Path, st: &state::ReviewState) {
+    if let Some(changed) = st.changed_files(root).filter(|c| !c.is_empty()) {
+        let list: Vec<String> = changed.iter().map(|p| format!("`{p}`")).collect();
+        print!("> **Changed since this review:** {}\n\n", list.join(", "));
+    }
+}
+
+fn find_review(root: &Path, id: &str, json_out: bool) -> std::result::Result<state::ReviewState, i32> {
+    state::find(root, id).map_err(|e| selection_error(&e.to_string(), json_out))
+}
+
+/// Print any review from the history, with the files changed since.
+pub fn show_review(root: &Path, id: &str, json_out: bool) -> Result<i32> {
+    let st = match find_review(root, id, json_out) {
+        Ok(st) => st,
+        Err(code) => return Ok(code),
+    };
+    let standing = state::history(root)?.into_iter().find(|(s, _)| s.id == st.id).map(|(_, s)| s);
+    let status = standing.map_or("done", |s| s.as_str());
+    if json_out {
+        let mut v = review_json(root, Some(&st), Live::Done, false)?;
+        v["status"] = json!(status);
+        v["markdown"] = json!(state::markdown(root, &st)?);
+        print_json(&v);
+        return Ok(0);
+    }
+    println!("> Review {} ({status}, written {}).\n", st.id, state::ago(st.created));
+    print_changed(root, &st);
+    print!("{}", state::markdown(root, &st)?);
+    Ok(0)
+}
+
+/// Make an earlier review the open one again.
+pub fn reopen(root: &Path, id: &str, json_out: bool) -> Result<i32> {
+    if let Err(code) = find_review(root, id, json_out) {
+        return Ok(code);
+    }
+    let st = state::reopen(root, id)?;
+    let (_, live) = state::live(root)?;
+    if json_out {
+        print_json(&review_json(root, Some(&st), live, false)?);
+    } else {
+        println!("revu: review {} is open again ({}). Read it with `revu feedback`.", st.id, live.as_str());
+    }
+    Ok(0)
+}
+
+/// Every review written in this repo, newest first.
+pub fn history(root: &Path, json_out: bool) -> Result<i32> {
+    let all = state::history(root)?;
+    if json_out {
+        let reviews: Vec<Value> = all
+            .iter()
+            .map(|(st, standing)| {
+                let mut v = review_json(root, Some(st), Live::Done, false)?;
+                v["status"] = json!(standing.as_str());
+                Ok(v)
+            })
+            .collect::<Result<_>>()?;
+        print_json(&json!({ "reviews": reviews }));
+        return Ok(0);
+    }
+    if all.is_empty() {
+        println!("No reviews yet. A person writes one by running `revu` and pressing w.");
+        return Ok(0);
+    }
+    for (st, standing) in &all {
+        let changed = match st.changed_files(root) {
+            None => "files: unknown".to_string(),
+            Some(c) if c.is_empty() => format!("{} file(s), none changed since", st.files.len()),
+            Some(c) => format!("{} file(s), {} changed since: {}", st.files.len(), c.len(), c.join(", ")),
+        };
+        let base = st.base.as_ref().map(|b| format!(" vs {b}")).unwrap_or_default();
+        println!(
+            "{}  {:<8} {:>8}{base}  {}✓ {}✗ {}○  {changed}",
+            st.id,
+            standing.as_str(),
+            state::ago(st.created),
+            st.accepted,
+            st.rejected,
+            st.pending
+        );
+    }
+    Ok(0)
 }
 
 /// One-shot overview of pending changes and the review state.
