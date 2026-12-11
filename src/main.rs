@@ -101,6 +101,11 @@ struct Cli {
     /// unstaged, new files). Accepting changes nothing; rejecting stages a revert.
     #[arg(long, global = true, value_name = "REF")]
     base: Option<String>,
+    /// Review only what changed since the last review was written (open or done):
+    /// the agent's follow-up, even after a branch review. Accepting changes nothing;
+    /// rejecting reverts the hunk in the working tree.
+    #[arg(long, global = true, conflicts_with = "base")]
+    since_review: bool,
     #[command(flatten)]
     tui: TuiArgs,
 }
@@ -289,9 +294,20 @@ fn run() -> Result<i32> {
             conflicts.join(", ")
         );
     }
-    let base = cli.base.as_deref().map(|b| Base::resolve(&root, b)).transpose()?;
+    let base = if cli.since_review
+        && cli.cmd.as_ref().is_none_or(|c| !matches!(c, Cmd::Feedback { .. } | Cmd::History { .. }))
+    {
+        let Some(st) = state::load(&root)? else {
+            bail!("--since-review: no review has been written yet. Run `revu` and press w first.");
+        };
+        Some(Base::since_review(&root, &st.id, &st.fingerprint, state::fingerprint(&root)?)?)
+    } else {
+        cli.base.as_deref().map(|b| Base::resolve(&root, b)).transpose()?
+    };
     let base_args = base.as_ref().map(Base::diff_args).unwrap_or_default();
-    let load = || diff::load(&root, &base_args, !cli.no_untracked, cli.context);
+    // The snapshots compared by --since-review already hold untracked files.
+    let untracked = !cli.no_untracked && !cli.since_review;
+    let load = || diff::load(&root, &base_args, untracked, cli.context);
 
     match &cli.cmd {
         None => tui(&cli, root, base),
@@ -314,13 +330,13 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
         git_args.insert(0, "--staged".into());
     }
     if base.is_some() && !git_args.is_empty() {
-        bail!("--base cannot be combined with --staged or git diff arguments");
+        bail!("--base and --since-review cannot be combined with --staged or git diff arguments");
     }
     let can_apply = git_args.is_empty();
     if let Some(b) = &base {
         git_args = b.diff_args();
     }
-    let files = diff::load(&root, &git_args, can_apply && !cli.no_untracked, cli.context)?;
+    let files = diff::load(&root, &git_args, can_apply && !cli.no_untracked && !cli.since_review, cli.context)?;
     if files.is_empty() {
         match &base {
             Some(b) => println!("revu: no changes on {} since {}.", b.branch, b.name),
