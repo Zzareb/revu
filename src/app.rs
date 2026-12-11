@@ -40,12 +40,14 @@ pub enum Focus {
 /// An item of the last review and the agent's answer to it, if any.
 pub type Reply = (String, Option<String>);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Exit {
     Quit,
     Write,
     /// Load the changes again (files changed on disk); the loop goes on.
     Reload,
+    /// Open this file at this line in the editor, then reload; the loop goes on.
+    Edit(String, u32),
 }
 
 pub struct App {
@@ -66,6 +68,8 @@ pub struct App {
     pub hl: Highlighter,
     /// Interface colors from `[colors]` in the config, over the theme's.
     pub colors: crate::config::Colors,
+    /// The agent's notes on hunks (`revu annotate`), by (file, hunk).
+    pub notes: HashMap<(usize, usize), String>,
     pub icons: crate::config::Icons,
     /// Set when files changed on disk since the changes were loaded.
     pub stale: bool,
@@ -105,6 +109,7 @@ impl App {
             message: None,
             hl,
             colors: Default::default(),
+            notes: HashMap::new(),
             icons: Default::default(),
             open_review: None,
             stale: false,
@@ -166,6 +171,21 @@ impl App {
     pub fn current_row(&self) -> Row {
         let rows = self.rows(self.file);
         rows[self.cursor.min(rows.len() - 1)]
+    }
+
+    /// The file and line under the cursor, to open in the editor.
+    fn edit_target(&mut self) -> Option<Exit> {
+        let file = &self.review.files[self.file];
+        if file.kind == crate::diff::FileKind::Deleted || file.path.ends_with('/') {
+            self.message = Some("Nothing to edit: the file is not in the working tree.".into());
+            return None;
+        }
+        let line = match self.current_row() {
+            Row::Header(h) => file.hunks[h].new_start,
+            // A removed line: the new line just before it.
+            Row::Line(h, l) => file.hunks[h].lines[..=l].iter().rev().find_map(|x| x.new_no).unwrap_or(1),
+        };
+        Some(Exit::Edit(file.path.clone(), line.max(1)))
     }
 
     pub fn current_hunk(&self) -> usize {
@@ -669,6 +689,7 @@ impl App {
             KeyCode::Char('w') => self.mode = Mode::ConfirmWrite,
             KeyCode::Char('?') => self.mode = Mode::Help,
             KeyCode::Char('L') => return Some(Exit::Reload),
+            KeyCode::Char('e') => return self.edit_target(),
             KeyCode::Char('/') => self.start_input(String::new(), Mode::Search),
             KeyCode::Char('s') => {
                 self.split = !self.split;

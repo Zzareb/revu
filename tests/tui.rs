@@ -191,3 +191,49 @@ fn side_by_side_pairs_removed_and_added_lines() {
     key(&mut a, KeyCode::Char('j'));
     assert_eq!(a.current_row(), revu::app::Row::Line(0, 2));
 }
+
+#[test]
+fn agent_notes_show_under_their_hunk_header() {
+    let mut a = app(LONG);
+    a.notes.insert((0, 0), "shortened on purpose: the API caps names".into());
+    let out = screen(&mut a, 100, 12);
+    assert!(out.contains("agent: shortened on purpose"), "{out}");
+}
+
+#[test]
+fn the_changed_part_of_an_edited_line_stands_out() {
+    use revu::highlight::changed_parts;
+    let d = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,3 +1,3 @@\n-let timeout = 30;\n-fn a() {}\n+let timeout = 60;\n+struct Totally;\n same\n";
+    let files = parse(d.as_bytes());
+    let parts = changed_parts(&files[0].hunks[0]);
+    assert_eq!(parts[0], Some((14, 15)));
+    assert_eq!(parts[2], Some((14, 15)));
+    assert_eq!(parts[1], None, "nothing in common: the whole line is the change");
+    assert_eq!(parts[4], None);
+
+    let mut a = app(d);
+    let mut t = Terminal::new(TestBackend::new(100, 10)).unwrap();
+    t.draw(|f| ui::render(f, &mut a)).unwrap();
+    let buf = t.backend().buffer().clone();
+    let row =
+        (0..10).find(|&y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>().contains("timeout = 60")).unwrap();
+    let line: String = (0..100).map(|x| buf[(x, row)].symbol()).collect();
+    let col = |s: &str| line[..line.find(s).unwrap()].chars().count() as u16;
+    let six = col("60;");
+    assert_ne!(buf[(six, row)].bg, buf[(col("timeout"), row)].bg, "{line}");
+    assert_eq!(buf[(six + 1, row)].bg, buf[(col("timeout"), row)].bg);
+}
+
+#[test]
+fn e_opens_the_line_under_the_cursor_in_the_editor() {
+    use revu::app::Exit;
+    let d = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -10,3 +10,3 @@\n a\n-b\n+c\n d\n";
+    let mut a = app(d);
+    let e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE);
+    assert_eq!(a.handle_key(e), Some(Exit::Edit("x.rs".into(), 10)), "on the hunk header");
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('j'));
+    assert_eq!(a.handle_key(e), Some(Exit::Edit("x.rs".into(), 10)), "a removed line: the line before it");
+    key(&mut a, KeyCode::Char('j'));
+    assert_eq!(a.handle_key(e), Some(Exit::Edit("x.rs".into(), 11)));
+}

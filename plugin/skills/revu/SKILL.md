@@ -47,7 +47,12 @@ revu list                 # every unstaged hunk: <id>  <file>  <@@ header>  +add
 revu show <id>...         # the diff of those hunks
 revu accept <id>...       # stage them          (also: --file PATH, --all)
 revu reject <id>...       # revert them         (also: --file PATH, --all)
+revu annotate <id> "why"  # explain a hunk to the reviewer ("" removes the note)
 ```
+
+- Before asking for a review, annotate the hunks whose reason is not obvious
+  from the code (a workaround, a choice between options, a behaviour change).
+  One sentence each; the note shows above the hunk until its lines change.
 
 - Ids are 8 hex characters; a unique prefix of 4+ works. They stay valid while
   the hunk's own lines are unchanged, even after other hunks are accepted or

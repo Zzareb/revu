@@ -114,7 +114,10 @@ fn counts(f: &FileDiff, hi: usize) -> (usize, usize) {
     (add, del)
 }
 
-fn hunk_json(f: &FileDiff, hi: usize, id: &str, with_diff: bool) -> Value {
+/// The agent's notes on hunks, by hunk id (`revu annotate`).
+pub type Notes = std::collections::BTreeMap<String, String>;
+
+fn hunk_json(f: &FileDiff, hi: usize, id: &str, with_diff: bool, notes: &Notes) -> Value {
     let h = &f.hunks[hi];
     let (add, del) = counts(f, hi);
     let mut v = json!({
@@ -129,6 +132,7 @@ fn hunk_json(f: &FileDiff, hi: usize, id: &str, with_diff: bool) -> Value {
         "added": add,
         "removed": del,
         "whole_file": f.whole_file(),
+        "note": notes.get(id),
     });
     if with_diff {
         v["diff"] = if h.synthetic { Value::Null } else { Value::String(h.raw.clone()) };
@@ -140,14 +144,14 @@ fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).expect("json"));
 }
 
-pub fn list(files: &[FileDiff], json_out: bool, with_diff: bool) -> i32 {
+pub fn list(files: &[FileDiff], json_out: bool, with_diff: bool, notes: &Notes) -> i32 {
     let ids = hunk_ids(files);
     if json_out {
         let hunks: Vec<Value> = files
             .iter()
             .enumerate()
             .flat_map(|(fi, f)| (0..f.hunks.len()).map(move |hi| (fi, f, hi)))
-            .map(|(fi, f, hi)| hunk_json(f, hi, &ids[fi][hi], with_diff))
+            .map(|(fi, f, hi)| hunk_json(f, hi, &ids[fi][hi], with_diff, notes))
             .collect();
         print_json(&json!({ "files": files.len(), "hunks": hunks }));
         return 0;
@@ -169,6 +173,9 @@ pub fn list(files: &[FileDiff], json_out: bool, with_diff: bool) -> i32 {
                 format!("{tag}{}  +{add} -{del}", f.hunks[hi].header)
             };
             println!("{id}  {:<w$}  {what}", f.path);
+            if let Some(n) = notes.get(id) {
+                println!("          note: {n}");
+            }
             if with_diff && !f.hunks[hi].synthetic {
                 print!("{}", f.hunks[hi].raw);
                 println!();
@@ -184,14 +191,14 @@ pub fn list(files: &[FileDiff], json_out: bool, with_diff: bool) -> i32 {
     0
 }
 
-pub fn show(files: &[FileDiff], sel: &Selection, json_out: bool) -> i32 {
+pub fn show(files: &[FileDiff], sel: &Selection, json_out: bool, notes: &Notes) -> i32 {
     let ids = hunk_ids(files);
     let picked = match resolve(files, &ids, sel) {
         Ok(p) => p,
         Err(e) => return selection_error(&e, json_out),
     };
     if json_out {
-        let hunks: Vec<Value> = picked.iter().map(|&(f, h)| hunk_json(&files[f], h, &ids[f][h], true)).collect();
+        let hunks: Vec<Value> = picked.iter().map(|&(f, h)| hunk_json(&files[f], h, &ids[f][h], true, notes)).collect();
         print_json(&json!({ "hunks": hunks }));
         return 0;
     }
@@ -201,6 +208,9 @@ pub fn show(files: &[FileDiff], sel: &Selection, json_out: bool) -> i32 {
             println!();
         }
         println!("# {}  {}  ({})", ids[fi][hi], f.path, f.label());
+        if let Some(n) = notes.get(&ids[fi][hi]) {
+            println!("# note: {n}");
+        }
         let h = &f.hunks[hi];
         if h.synthetic {
             println!("{}", h.header);
@@ -438,6 +448,27 @@ pub fn done(root: &Path, id: Option<&str>, json_out: bool) -> Result<i32> {
         print_json(&review_json(root, Some(&st), Live::Done, false)?);
     } else {
         println!("revu: review {} marked done.", st.id);
+    }
+    Ok(0)
+}
+
+/// Leave the agent's note on a hunk (an empty text removes it).
+pub fn annotate(root: &Path, files: &[FileDiff], id: &str, text: &str, json_out: bool) -> Result<i32> {
+    let ids = hunk_ids(files);
+    let sel = Selection { ids: vec![id.to_string()], ..Default::default() };
+    let (f, h) = match resolve(files, &ids, &sel) {
+        Ok(p) => p[0],
+        Err(e) => return Ok(selection_error(&e, json_out)),
+    };
+    let full = &ids[f][h];
+    crate::notes::set(root, full, text, &ids)?;
+    let removed = text.trim().is_empty();
+    if json_out {
+        print_json(&json!({ "hunk": full, "file": files[f].path, "note": (!removed).then(|| text.trim()) }));
+    } else if removed {
+        println!("note removed from {full} ({})", files[f].path);
+    } else {
+        println!("note added to {full} ({})", files[f].path);
     }
     Ok(0)
 }

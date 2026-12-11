@@ -297,6 +297,7 @@ fn code_line(
     pal: Palette,
     dl: &DiffLine,
     spans: &Spans,
+    part: Option<(usize, usize)>,
     d: Decision,
     by_line: bool,
     cursor: bool,
@@ -340,10 +341,13 @@ fn code_line(
     ];
     let mut used = lead;
     let room = width.saturating_sub(lead).max(1);
-    for (color, text) in spans {
+    // The changed part of an edited line gets a stronger background.
+    let strong = mix(pal.solid(bg), mfg, 0.22);
+    for (color, text, changed) in crate::highlight::split_spans(spans, part) {
+        let text = &text;
         // Rejected changes fade out so the remaining diff stands out.
-        let fg = if d == Decision::Reject { mix(*color, pal.solid(bg), 0.55) } else { *color };
-        let mut st = Style::new().fg(fg).bg(bg);
+        let fg = if d == Decision::Reject { mix(color, pal.solid(bg), 0.55) } else { color };
+        let mut st = Style::new().fg(fg).bg(if changed && d != Decision::Reject { strong } else { bg });
         if dl.kind == LineKind::NoNewline {
             st = st.fg(pal.dim).add_modifier(Modifier::ITALIC);
         }
@@ -372,7 +376,7 @@ fn code_line(
     lines
 }
 
-type Side<'a> = Option<(&'a DiffLine, &'a Spans, Decision)>;
+type Side<'a> = Option<(&'a DiffLine, &'a Spans, Option<(usize, usize)>, Decision)>;
 
 /// One row of the side-by-side view: the old line on the left, the new one on
 /// the right. Long lines are cut, not wrapped.
@@ -396,7 +400,7 @@ fn split_line(
                 pad(&mut out, 0, w, bg);
                 continue;
             }
-            Some((dl, spans, d)) => {
+            Some((dl, spans, part, d)) => {
                 let base_bg = match dl.kind {
                     LineKind::Add => pal.add_bg,
                     LineKind::Del => pal.del_bg,
@@ -425,14 +429,17 @@ fn split_line(
                 used += gutter.width() + 1;
                 out.push(Span::styled(gutter, gstyle));
                 out.push(Span::styled(" ", Style::new().bg(bg)));
-                for (color, text) in spans {
-                    let fg = if d == Decision::Reject { mix(*color, pal.solid(bg), 0.55) } else { *color };
-                    let (t, tw) = fit(text, w.saturating_sub(used));
+                let mfg = if dl.kind == LineKind::Add { pal.add_fg } else { pal.del_fg };
+                let strong = mix(pal.solid(bg), mfg, 0.22);
+                for (color, text, changed) in crate::highlight::split_spans(spans, part) {
+                    let fg = if d == Decision::Reject { mix(color, pal.solid(bg), 0.55) } else { color };
+                    let (t, tw) = fit(&text, w.saturating_sub(used));
                     if t.is_empty() {
                         break;
                     }
                     used += tw;
-                    out.push(Span::styled(t, Style::new().fg(fg).bg(bg)));
+                    let pbg = if changed && d != Decision::Reject { strong } else { bg };
+                    out.push(Span::styled(t, Style::new().fg(fg).bg(pbg)));
                 }
                 pad(&mut out, used, w, bg);
             }
@@ -442,7 +449,16 @@ fn split_line(
 }
 
 fn comment_lines(pal: Palette, text: &str, width: usize) -> Vec<Line<'static>> {
-    let prefix = format!("            {} ", pal.icons.note);
+    note_lines(&format!("            {} ", pal.icons.note), pal.warn, text, width)
+}
+
+/// The agent's note on a hunk (`revu annotate`), under its header.
+fn agent_note_lines(pal: Palette, text: &str, width: usize) -> Vec<Line<'static>> {
+    note_lines("      agent: ", pal.accent, text, width)
+}
+
+/// `text` wrapped to `width`, after `prefix` on the first line.
+fn note_lines(prefix: &str, color: Color, text: &str, width: usize) -> Vec<Line<'static>> {
     let room = width.saturating_sub(prefix.width()).max(1);
     let mut lines = Vec::new();
     let mut rest = text;
@@ -453,8 +469,8 @@ fn comment_lines(pal: Palette, text: &str, width: usize) -> Vec<Line<'static>> {
         rest = &rest[t.len()..];
         let lead = if first { prefix.to_string() } else { " ".repeat(prefix.width()) };
         lines.push(Line::from(vec![
-            Span::styled(lead, Style::new().fg(pal.warn)),
-            Span::styled(t, Style::new().fg(pal.warn).add_modifier(Modifier::ITALIC)),
+            Span::styled(lead, Style::new().fg(color)),
+            Span::styled(t, Style::new().fg(color).add_modifier(Modifier::ITALIC)),
         ]));
         first = false;
     }
@@ -483,6 +499,7 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
     let selection = app.selection();
     let file = &app.review.files[fi];
     let total = file.hunks.len();
+    let parts: Vec<Vec<Option<(usize, usize)>>> = file.hunks.iter().map(crate::highlight::changed_parts).collect();
     let mut lines: Vec<Line> = Vec::new();
     let (mut cur_start, mut cur_end) = (0, 0);
     for (ri, row) in rows.iter().enumerate() {
@@ -500,7 +517,12 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
             cur_start = lines.len();
         }
         match li {
-            None => lines.push(header_line(pal, &file.hunks[h], h, total, d, is_cursor, width)),
+            None => {
+                lines.push(header_line(pal, &file.hunks[h], h, total, d, is_cursor, width));
+                if let Some(n) = app.notes.get(&(fi, h)) {
+                    lines.extend(agent_note_lines(pal, n, width));
+                }
+            }
             Some(l) if app.split => {
                 let hunk = &file.hunks[h];
                 let partner = crate::diff::split_partner(hunk, l);
@@ -509,7 +531,7 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
                 } else {
                     let lds = app.review.line_decisions(fi, h);
                     let selected = selection.is_some_and(|(_, sh, from, to)| sh == h && (from..=to).contains(&l));
-                    let side = |i: usize| (&hunk.lines[i], &spans[h][i], if by_line { lds[i] } else { d });
+                    let side = |i: usize| (&hunk.lines[i], &spans[h][i], parts[h][i], if by_line { lds[i] } else { d });
                     let (left, right) = match hunk.lines[l].kind {
                         LineKind::Add => (None, Some(side(l))),
                         LineKind::Del => (Some(side(l)), partner.map(side)),
@@ -525,6 +547,7 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
                     pal,
                     &file.hunks[h].lines[l],
                     &spans[h][l],
+                    parts[h][l],
                     ld,
                     by_line,
                     is_cursor,
@@ -703,6 +726,7 @@ fn help(f: &mut Frame, pal: Palette, area: Rect) {
         ("", ""),
         ("i", "the agent's replies to the last review"),
         ("L", "reload from disk, keeping your decisions"),
+        ("e", "open the file at this line in $EDITOR"),
         ("/", "search lines (in the file list: filter)"),
         ("s", "side by side / unified"),
         ("h", "hide / show decided files"),

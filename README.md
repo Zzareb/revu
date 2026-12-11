@@ -189,6 +189,7 @@ merge-base), so anything `main` gained since then stays out of the way. Any bran
 | `h` | hide / show decided files |
 | `i` | the agent's replies to the last review |
 | `L` | reload from disk, keeping your decisions |
+| `e` | open the file at this line in `$VISUAL` / `$EDITOR`, then reload |
 | `t` | cycle theme |
 | `w` | write |
 | `?` | help |
@@ -285,6 +286,7 @@ revu list                # every unstaged hunk with its id
 revu show <id>...        # diff of hunks
 revu accept <id>...      # stage hunks       (or --file PATH, --all)
 revu reject <id>...      # revert hunks      (or --file PATH, --all)
+revu annotate <id> "why" # explain a hunk; the reviewer sees the note above it
 revu list --base main    # any command with --base (before or after it) works on the whole branch
 revu list --since-review # only what changed since the last review was written
 revu history             # every review, and which of its files changed since
@@ -370,7 +372,7 @@ small pty recorder. Each one is recorded with `python3 docs/demo/rec.py docs/dem
 ### Releasing
 
 Bump the version in `Cargo.toml` and `plugin/.claude-plugin/plugin.json` (a test keeps them equal), add the
-`## <version>` section to `CHANGELOG.md`, merge, then tag: `git tag v0.5.0 && git push origin v0.5.0`. The Release
+`## <version>` section to `CHANGELOG.md`, merge, then tag: `git tag v0.6.0 && git push origin v0.6.0`. The Release
 workflow checks the tag against `Cargo.toml`, builds static Linux (musl) and macOS binaries for x86_64 and arm64, and
 publishes them with their SHA-256 on a GitHub release whose notes come from the changelog.
 
