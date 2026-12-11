@@ -66,6 +66,8 @@ pub struct App {
     pub hl: Highlighter,
     /// Interface colors from `[colors]` in the config, over the theme's.
     pub colors: crate::config::Colors,
+    /// The agent's notes on hunks (`revu annotate`), by (file, hunk).
+    pub notes: HashMap<(usize, usize), String>,
     pub icons: crate::config::Icons,
     /// Set when files changed on disk since the changes were loaded.
     pub stale: bool,
@@ -105,6 +107,7 @@ impl App {
             message: None,
             hl,
             colors: Default::default(),
+            notes: HashMap::new(),
             icons: Default::default(),
             open_review: None,
             stale: false,

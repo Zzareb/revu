@@ -191,3 +191,11 @@ fn side_by_side_pairs_removed_and_added_lines() {
     key(&mut a, KeyCode::Char('j'));
     assert_eq!(a.current_row(), revu::app::Row::Line(0, 2));
 }
+
+#[test]
+fn agent_notes_show_under_their_hunk_header() {
+    let mut a = app(LONG);
+    a.notes.insert((0, 0), "shortened on purpose: the API caps names".into());
+    let out = screen(&mut a, 100, 12);
+    assert!(out.contains("agent: shortened on purpose"), "{out}");
+}

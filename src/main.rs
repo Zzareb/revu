@@ -249,6 +249,23 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Explain a hunk to the reviewer: why you made the change
+    ///
+    /// The note shows above the hunk in the reviewer and in `revu show`, until the
+    /// hunk's lines change. An empty text removes it.
+    #[command(
+        after_long_help = "Examples:\n  revu annotate 3fa2 \"retry on 503: the API rate-limits bursts\"\n  revu annotate 3fa2 \"\""
+    )]
+    Annotate {
+        /// Hunk id (or a unique prefix of 4+ characters), from `revu list`
+        id: String,
+        /// The note
+        #[arg(num_args = 0..)]
+        text: Vec<String>,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
     /// Answer one item of the review: what you changed for it, or why you did not
     ///
     /// Items are numbered in `revu feedback` (the overall note, each rejected
@@ -373,6 +390,7 @@ impl Cmd {
             Cmd::Status { .. } => "status",
             Cmd::History { .. } => "history",
             Cmd::Reply { .. } => "reply",
+            Cmd::Annotate { .. } => "annotate",
             Cmd::Undo { .. } => "undo",
             Cmd::Commit { .. } => "commit",
             Cmd::Export { .. } => "export",
@@ -465,8 +483,8 @@ fn run() -> Result<i32> {
 
     match &cli.cmd {
         None => tui(&cli, root, base, &config, context, &keep),
-        Some(Cmd::List { json, diff }) => Ok(cli::list(&load()?, *json, *diff)),
-        Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json)),
+        Some(Cmd::List { json, diff }) => Ok(cli::list(&load()?, *json, *diff, &revu::notes::load(&root))),
+        Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json, &revu::notes::load(&root))),
         Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json, base.clone()),
         Some(Cmd::Reject(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Reject, s.json, base.clone()),
         Some(Cmd::Feedback { json, id: Some(id), .. }) => cli::show_review(&root, id, *json),
@@ -491,6 +509,7 @@ fn run() -> Result<i32> {
             println!("revu: {verb} {} item(s), {} KB.", c.removed.len(), c.bytes / 1024);
             Ok(0)
         }
+        Some(Cmd::Annotate { id, text, json }) => cli::annotate(&root, &load()?, id, &text.join(" "), *json),
         Some(Cmd::Reply { item, text, id, json }) => cli::reply(&root, *item, &text.join(" "), id.as_deref(), *json),
         Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref(), &conflicts),
         Some(Cmd::Guide) => unreachable!(),
@@ -556,6 +575,7 @@ fn tui(
     }
     let branch = review.base.is_some();
     let mut app = App::new(root, review, can_apply, hl);
+    app.notes = revu::notes::by_hunk(&app.root, &ids);
     app.colors = config.colors;
     app.icons = config.icons;
     if let Ok((Some(st), live @ (Live::Open | Live::Stale))) = state::live(&app.root) {
@@ -647,6 +667,7 @@ fn tui(
                         let r = kept.map(|d| draft::restore(&mut fresh, &new_ids, &d)).unwrap_or_default();
                         ids = new_ids;
                         app.replace_review(fresh);
+                        app.notes = revu::notes::by_hunk(&app.root, &ids);
                         last_status = status(&app.root);
                         let dropped = if r.dropped > 0 {
                             format!(
