@@ -85,9 +85,20 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
     pub adds: usize,
     pub dels: usize,
+    /// A symbolic link: its content is the path it points to.
+    pub symlink: bool,
 }
 
 impl FileDiff {
+    /// What kind of change this is, for people: `modified`, `new file`, `added symlink`...
+    pub fn label(&self) -> String {
+        if self.symlink {
+            format!("{} symlink", self.kind.label())
+        } else {
+            self.kind.label().to_string()
+        }
+    }
+
     /// Files whose hunks can only be accepted or rejected together.
     pub fn whole_file(&self) -> bool {
         self.kind != FileKind::Modified
@@ -300,6 +311,7 @@ pub fn parse(text: &[u8]) -> Vec<FileDiff> {
                 hunks: Vec::new(),
                 adds: 0,
                 dels: 0,
+                symlink: false,
             });
             in_hunk = false;
             continue;
@@ -356,6 +368,10 @@ pub fn parse(text: &[u8]) -> Vec<FileDiff> {
             h.raw.push_str(&with_nl);
             h.bytes.extend_from_slice(&bytes);
         } else {
+            if l.ends_with(" 120000") && (l.starts_with("new ") || l.starts_with("deleted ") || l.starts_with("index "))
+            {
+                f.symlink = true;
+            }
             if l.starts_with("new file mode") {
                 f.kind = FileKind::Added;
             } else if l.starts_with("deleted file mode") {
@@ -510,6 +526,7 @@ const DIFF_ARGS: &[&str] = &[
     "diff",
     "--no-color",
     "--no-ext-diff",
+    "--no-textconv",
     "--no-renames",
     "--src-prefix=a/",
     "--dst-prefix=b/",
@@ -523,6 +540,20 @@ pub fn load(root: &Path, git_args: &[String], untracked: bool, context: u32) -> 
     args.push(&unified);
     args.extend(git_args.iter().map(String::as_str));
     let mut files = parse(&git_bytes(root, &args)?);
+    // `.gitattributes` can mark any file binary (`-diff`), which would hide its content:
+    // show text files as text whatever the attributes say.
+    for f in files.iter_mut().filter(|f| f.kind == FileKind::Binary && looks_text(&root.join(&f.path))) {
+        let mut args: Vec<&str> = DIFF_ARGS.to_vec();
+        args.extend([unified.as_str(), "--text"]);
+        args.extend(git_args.iter().map(String::as_str));
+        if !git_args.iter().any(|a| a == "--") {
+            args.push("--");
+        }
+        args.push(&f.path);
+        if let Some(text) = parse(&git_bytes(root, &args)?).into_iter().find(|t| t.path == f.path) {
+            *f = text;
+        }
+    }
 
     if untracked {
         let list = git_out(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
@@ -533,20 +564,62 @@ pub fn load(root: &Path, git_args: &[String], untracked: bool, context: u32) -> 
     Ok(files)
 }
 
+/// A file whose first 8 KB hold no NUL byte, the test git itself uses for binary content.
+fn looks_text(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut head = Vec::new();
+    file.take(8000).read_to_end(&mut head).is_ok() && !head.contains(&0)
+}
+
+/// How many lines of a large new file are shown.
+const PREVIEW_LINES: usize = 2000;
+
+fn synthetic_file(path: &str, hunk: Hunk) -> FileDiff {
+    FileDiff {
+        path: path.to_string(),
+        kind: FileKind::Untracked,
+        header: String::new(),
+        header_bytes: Vec::new(),
+        hunks: vec![hunk],
+        adds: 0,
+        dels: 0,
+        symlink: false,
+    }
+}
+
 fn untracked_file(root: &Path, path: &str) -> Result<FileDiff> {
-    let size = std::fs::metadata(root.join(path)).map(|m| m.len()).unwrap_or(0);
-    let mut f = if size > MAX_UNTRACKED_BYTES {
-        FileDiff {
-            path: path.to_string(),
-            kind: FileKind::Untracked,
-            header: String::new(),
-            header_bytes: Vec::new(),
-            hunks: vec![Hunk::synthetic(format!("large new file ({} KB, content not shown)", size / 1024))],
-            adds: 0,
-            dels: 0,
+    let full = root.join(path);
+    // A directory listed by git is a repository of its own nested in this one.
+    if path.ends_with('/') {
+        return Ok(synthetic_file(
+            path,
+            Hunk::synthetic("nested git repository (not reviewed: add it as a submodule or to .gitignore)"),
+        ));
+    }
+    let size = std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+    let mut f = if size > MAX_UNTRACKED_BYTES && !looks_text(&full) {
+        synthetic_file(path, Hunk::synthetic(format!("large binary file ({} KB, content not shown)", size / 1024)))
+    } else if size > MAX_UNTRACKED_BYTES {
+        // Too big to diff in full, but never accepted unseen: show its start.
+        use std::io::{BufRead, BufReader};
+        let reader = BufReader::new(std::fs::File::open(&full).with_context(|| format!("reading {path}"))?);
+        let mut hunk = Hunk::synthetic(format!(
+            "large new file ({} KB): first {PREVIEW_LINES} lines shown, accepting stages all of it",
+            size / 1024
+        ));
+        for (i, line) in reader.split(b'\n').take(PREVIEW_LINES).enumerate() {
+            let text = String::from_utf8_lossy(&line?).into_owned();
+            hunk.lines.push(DiffLine { kind: LineKind::Add, text, old_no: None, new_no: Some(i as u32 + 1) });
         }
+        let mut f = synthetic_file(path, hunk);
+        f.adds = f.hunks[0].lines.len();
+        f
     } else {
         let mut args: Vec<&str> = DIFF_ARGS.to_vec();
+        if looks_text(&full) {
+            args.push("--text");
+        }
         args.extend(["--no-index", "--", "/dev/null", path]);
         let out = git(root).args(&args).output().context("failed to run git")?;
         // `git diff --no-index` exits with 1 when the files differ.
@@ -555,19 +628,12 @@ fn untracked_file(root: &Path, path: &str) -> Result<FileDiff> {
         }
         let mut parsed = parse(&out.stdout);
         if parsed.is_empty() {
-            FileDiff {
-                path: String::new(),
-                kind: FileKind::Untracked,
-                header: String::new(),
-                header_bytes: Vec::new(),
-                hunks: vec![Hunk::synthetic("new empty file")],
-                adds: 0,
-                dels: 0,
-            }
+            synthetic_file(path, Hunk::synthetic("new empty file"))
         } else {
             parsed.remove(0)
         }
     };
+    f.symlink = std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink());
     f.path = path.to_string();
     f.kind = FileKind::Untracked;
     Ok(f)

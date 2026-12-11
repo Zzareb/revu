@@ -225,6 +225,9 @@ accept = ["package-lock.json"]          # accepted in advance in the reviewer (u
 ```
 
 A pattern without `/` matches the file name in any directory, like `.gitignore`. Command-line flags win over the file.
+revu reads `.revu.toml` as committed in the base of the review (HEAD, or the merge-base with `--base`), not from the
+working tree: an agent cannot hide its changes by editing it. Edits to it apply once committed (the reviewer says so),
+and `.revu.toml` and `.gitattributes` are always shown, whatever `ignore` and `accept` say.
 Hunk ids depend on the context, so agents and people sharing a `.revu.toml` see the same ids.
 
 ### Themes, colors and fonts

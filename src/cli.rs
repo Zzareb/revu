@@ -120,7 +120,7 @@ fn hunk_json(f: &FileDiff, hi: usize, id: &str, with_diff: bool) -> Value {
     let mut v = json!({
         "id": id,
         "file": f.path,
-        "kind": f.kind.label(),
+        "kind": f.label(),
         "header": h.header,
         "old_start": h.old_start,
         "old_lines": h.old_len,
@@ -165,7 +165,7 @@ pub fn list(files: &[FileDiff], json_out: bool, with_diff: bool) -> i32 {
             let what = if f.hunks[hi].synthetic {
                 f.hunks[hi].header.clone()
             } else {
-                let tag = if f.whole_file() { format!("[{}] ", f.kind.label()) } else { String::new() };
+                let tag = if f.whole_file() { format!("[{}] ", f.label()) } else { String::new() };
                 format!("{tag}{}  +{add} -{del}", f.hunks[hi].header)
             };
             println!("{id}  {:<w$}  {what}", f.path);
@@ -200,10 +200,12 @@ pub fn show(files: &[FileDiff], sel: &Selection, json_out: bool) -> i32 {
         if i > 0 {
             println!();
         }
-        println!("# {}  {}  ({})", ids[fi][hi], f.path, f.kind.label());
+        println!("# {}  {}  ({})", ids[fi][hi], f.path, f.label());
         let h = &f.hunks[hi];
         if h.synthetic {
             println!("{}", h.header);
+            // A preview (the start of a large new file).
+            h.lines.iter().for_each(|l| println!("+{}", l.text));
         } else {
             print!("{}", h.raw);
         }
