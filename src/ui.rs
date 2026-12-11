@@ -442,7 +442,16 @@ fn split_line(
 }
 
 fn comment_lines(pal: Palette, text: &str, width: usize) -> Vec<Line<'static>> {
-    let prefix = format!("            {} ", pal.icons.note);
+    note_lines(&format!("            {} ", pal.icons.note), pal.warn, text, width)
+}
+
+/// The agent's note on a hunk (`revu annotate`), under its header.
+fn agent_note_lines(pal: Palette, text: &str, width: usize) -> Vec<Line<'static>> {
+    note_lines("      agent: ", pal.accent, text, width)
+}
+
+/// `text` wrapped to `width`, after `prefix` on the first line.
+fn note_lines(prefix: &str, color: Color, text: &str, width: usize) -> Vec<Line<'static>> {
     let room = width.saturating_sub(prefix.width()).max(1);
     let mut lines = Vec::new();
     let mut rest = text;
@@ -453,8 +462,8 @@ fn comment_lines(pal: Palette, text: &str, width: usize) -> Vec<Line<'static>> {
         rest = &rest[t.len()..];
         let lead = if first { prefix.to_string() } else { " ".repeat(prefix.width()) };
         lines.push(Line::from(vec![
-            Span::styled(lead, Style::new().fg(pal.warn)),
-            Span::styled(t, Style::new().fg(pal.warn).add_modifier(Modifier::ITALIC)),
+            Span::styled(lead, Style::new().fg(color)),
+            Span::styled(t, Style::new().fg(color).add_modifier(Modifier::ITALIC)),
         ]));
         first = false;
     }
@@ -500,7 +509,12 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
             cur_start = lines.len();
         }
         match li {
-            None => lines.push(header_line(pal, &file.hunks[h], h, total, d, is_cursor, width)),
+            None => {
+                lines.push(header_line(pal, &file.hunks[h], h, total, d, is_cursor, width));
+                if let Some(n) = app.notes.get(&(fi, h)) {
+                    lines.extend(agent_note_lines(pal, n, width));
+                }
+            }
             Some(l) if app.split => {
                 let hunk = &file.hunks[h];
                 let partner = crate::diff::split_partner(hunk, l);

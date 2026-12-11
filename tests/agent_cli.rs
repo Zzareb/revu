@@ -341,3 +341,23 @@ fn undo_and_clean_ignore_entries_revu_did_not_write() {
     assert!(err.contains("outside the repository"), "{err}");
     assert!(victim.exists());
 }
+
+#[test]
+fn annotations_follow_their_hunk_until_it_changes() {
+    let tmp = repo();
+    let root = tmp.path();
+    let list = json(root, &["list", "--json"]);
+    let first = list["hunks"][0]["id"].as_str().unwrap().to_string();
+    let (code, out, err) = revu(root, &["annotate", &first[..5], "retry", "on", "503"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(&first), "{out}");
+    let list = json(root, &["list", "--json"]);
+    assert_eq!(list["hunks"][0]["note"], "retry on 503");
+    assert!(list["hunks"][1]["note"].is_null());
+    let (_, shown, _) = revu(root, &["show", &first]);
+    assert!(shown.contains("# note: retry on 503"), "{shown}");
+    // An empty note removes it; an unknown id is exit 2.
+    assert_eq!(revu(root, &["annotate", &first, ""]).0, 0);
+    assert!(json(root, &["list", "--json"])["hunks"][0]["note"].is_null());
+    assert_eq!(revu(root, &["annotate", "ffffffff", "x"]).0, 2);
+}

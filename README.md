@@ -285,6 +285,7 @@ revu list                # every unstaged hunk with its id
 revu show <id>...        # diff of hunks
 revu accept <id>...      # stage hunks       (or --file PATH, --all)
 revu reject <id>...      # revert hunks      (or --file PATH, --all)
+revu annotate <id> "why" # explain a hunk; the reviewer sees the note above it
 revu list --base main    # any command with --base (before or after it) works on the whole branch
 revu list --since-review # only what changed since the last review was written
 revu history             # every review, and which of its files changed since
