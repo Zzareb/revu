@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 ### Added
+- `F1` (as well as `?`) opens the key help, now grouped by section, in two columns on wide terminals and
+  scrollable with `j` / `k` on short ones.
 - Mouse: click a file or a line, scroll with the wheel. `mouse = false` turns it off.
 - Hunks count as seen once the cursor has been on them: the top bar shows `12/40 seen` and the file list shows files
   not seen in full in bold.
