@@ -1,0 +1,86 @@
+//! The interactive reviewer, driven with key events and drawn to an in-memory terminal.
+
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Terminal;
+use revu::app::App;
+use revu::diff::parse;
+use revu::highlight::Highlighter;
+use revu::review::Review;
+use revu::ui;
+use std::path::PathBuf;
+
+fn app(diff: &str) -> App {
+    let hl = Highlighter::new("OneHalfDark").unwrap();
+    App::new(PathBuf::from("."), Review::new(parse(diff.as_bytes())), true, hl)
+}
+
+fn screen(app: &mut App, w: u16, h: u16) -> String {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| ui::render(f, app)).unwrap();
+    let buf = t.backend().buffer().clone();
+    (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>() + "\n").collect()
+}
+
+fn key(app: &mut App, code: KeyCode) {
+    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+}
+
+fn ctrl(app: &mut App, c: char) {
+    app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+}
+
+fn typed(app: &mut App, s: &str) {
+    s.chars().for_each(|c| key(app, KeyCode::Char(c)));
+}
+
+const LONG: &str = "diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-short\n+start of a very long line that goes on and on well past the edge of a narrow terminal TAIL_MARKER\n";
+
+#[test]
+fn long_lines_wrap_instead_of_being_cut() {
+    let mut a = app(LONG);
+    let out = screen(&mut a, 70, 20);
+    assert!(out.contains('↪'), "{out}");
+    // Join the wrapped rows back together: the whole line is on screen.
+    let joined: String = out.lines().filter_map(|l| l.split('│').nth(3)).collect::<String>().replace(['↪', ' '], "");
+    assert!(joined.contains("narrowterminalTAIL_MARKER"), "{out}");
+}
+
+#[test]
+fn comment_input_edits_at_the_caret() {
+    let mut a = app(LONG);
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('c'));
+    typed(&mut a, "helo world");
+    for _ in 0.."lo world".len() {
+        key(&mut a, KeyCode::Left);
+    }
+    typed(&mut a, "l");
+    ctrl(&mut a, 'e');
+    typed(&mut a, "!");
+    key(&mut a, KeyCode::Home);
+    key(&mut a, KeyCode::Delete);
+    typed(&mut a, "H");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.review.comments.values().next().unwrap(), "Hello world!");
+}
+
+#[test]
+fn pasted_line_breaks_do_not_submit_the_comment() {
+    let mut a = app(LONG);
+    key(&mut a, KeyCode::Char('C'));
+    a.paste("first line\nsecond line");
+    typed(&mut a, " end");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.review.note, "first line second line end");
+}
+
+#[test]
+fn long_comments_wrap_on_screen() {
+    let mut a = app(LONG);
+    key(&mut a, KeyCode::Char('c'));
+    a.paste("a comment long enough to need more than one row on a narrow screen END_OF_COMMENT");
+    key(&mut a, KeyCode::Enter);
+    let out = screen(&mut a, 60, 20);
+    assert!(out.contains("END_OF_COMMENT"), "{out}");
+}
