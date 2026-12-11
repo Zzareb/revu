@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- `install.sh` asks before installing the Claude Code plugin and offers to register `revu mcp` as an MCP server for
+  all projects (`claude mcp add --scope user`), skipping it when already there. `--yes` answers yes to both,
+  `--no-mcp` skips the server; without a terminal it installs the plugin as before and prints the MCP command.
+
 ## 0.7.0
 
 ### Added

@@ -5,6 +5,7 @@
 #   ./install.sh                from a clone: builds that checkout
 #   ./install.sh --from-source  build with cargo instead of downloading
 #   ./install.sh --no-plugin    binary only
+#   ./install.sh --yes          no questions: plugin and MCP server too
 #
 # It downloads a prebuilt binary from the latest GitHub release when one fits
 # this machine (Linux or macOS, x86_64 or arm64) and checks its SHA-256.
@@ -20,7 +21,9 @@ RELEASES="${REVU_RELEASES:-https://github.com/$REPO/releases/latest/download}"
 TMPD="$(mktemp -d)"
 trap 'rm -rf "$TMPD"' EXIT
 WITH_PLUGIN=1
+WITH_MCP=1
 FROM_SOURCE=0
+YES="${REVU_YES:-0}"
 
 say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -28,15 +31,19 @@ die()  { printf '\033[1;31merror:\033[0m %b\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<USAGE
-Usage: install.sh [--from-source] [--no-plugin]
+Usage: install.sh [--from-source] [--no-plugin] [--no-mcp] [--yes]
 
 Installs revu: a prebuilt binary from the latest GitHub release when one fits
 this machine, otherwise built from source with cargo. If Claude Code is found
-(on PATH or where its installers put it), installs the revu plugin, updates it
-when the installed version is older, or leaves it alone when it is current.
+(on PATH or where its installers put it), it asks before installing the revu
+plugin (updated when older, left alone when current) and before registering
+\`revu mcp\` as an MCP server for all your projects. Without a terminal to ask
+on, it installs the plugin and only prints how to register the MCP server.
 
   --from-source  build with cargo even if a prebuilt binary exists
-  --no-plugin    install only the revu binary
+  --no-plugin    do not install the Claude Code plugin
+  --no-mcp       do not register the MCP server
+  -y, --yes      answer yes to every question (REVU_YES=1 does the same)
   -h, --help     show this help
 
 Environment:
@@ -49,6 +56,8 @@ USAGE
 for arg in "$@"; do
   case "$arg" in
     --no-plugin) WITH_PLUGIN=0 ;;
+    --no-mcp) WITH_MCP=0 ;;
+    -y|--yes) YES=1 ;;
     --from-source) FROM_SOURCE=1 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $arg" ;;
@@ -174,7 +183,23 @@ if [ "$FROM_SOURCE" = 1 ] || ! install_prebuilt; then
   install_from_source
 fi
 
-# --- Claude Code plugin -----------------------------------------------------
+# --- Claude Code plugin and MCP server ---------------------------------------
+# ask "question" default(y|n): 0 for yes. --yes answers yes; without a terminal
+# (e.g. in CI) the default holds. Reads /dev/tty, so it works under curl | bash.
+ask() {
+  [ "$YES" = 1 ] && return 0
+  local hint="[y/N]" reply=""
+  [ "$2" = y ] && hint="[Y/n]"
+  if ! { : </dev/tty; } 2>/dev/null; then [ "$2" = y ]; return; fi
+  printf '\033[1;34m==>\033[0m %s %s ' "$1" "$hint" >/dev/tty
+  read -r reply </dev/tty || reply=""
+  case "$reply" in
+    [yYoO]*) return 0 ;;
+    [nN]*) return 1 ;;
+    *) [ "$2" = y ] ;;
+  esac
+}
+
 # Find the Claude Code CLI: on PATH first, then where its installers put it.
 find_claude() {
   if command -v claude >/dev/null 2>&1; then command -v claude; return 0; fi
@@ -194,6 +219,7 @@ installed_plugin() {
     sed -e 's/.*"version":"\([^"]*\)".*"enabled":\([a-z]*\).*/\1 \2/' -e 't' -e 's/.*/unknown true/'
 }
 
+CLAUDE=""
 if [ "$WITH_PLUGIN" = 1 ]; then
   # The plugin's version matches the binary's (a test keeps them in step).
   want="$("$REVU_BIN" --version 2>/dev/null | awk '{print $2}')"
@@ -208,8 +234,12 @@ if [ "$WITH_PLUGIN" = 1 ]; then
       "$CLAUDE" plugin marketplace add "$MARKET" >/dev/null || warn "could not add the revu marketplace"
     fi
     if [ -z "${have:-}" ]; then
-      say "Installing the revu plugin ${want:+$want }in Claude Code"
-      "$CLAUDE" plugin install revu@revu || warn "could not install the plugin; in Claude Code run: /plugin install revu@revu"
+      if ask "Install the revu plugin in Claude Code (/revu:feedback and the agent guide)?" y; then
+        say "Installing the revu plugin ${want:+$want }in Claude Code"
+        "$CLAUDE" plugin install revu@revu || warn "could not install the plugin; in Claude Code run: /plugin install revu@revu"
+      else
+        say "Skipped the plugin. Later: claude plugin install revu@revu"
+      fi
     elif [ "$have" = "$want" ]; then
       say "The revu plugin $have is already installed"
     else
@@ -229,6 +259,25 @@ Put \`claude\` on your PATH and run this script again, or in Claude Code:
     warn "Claude Code was not found, so the plugin was skipped. Later, in Claude Code:
     /plugin marketplace add $MARKET
     /plugin install revu@revu"
+  fi
+fi
+
+# The MCP server lets Claude call revu as tools (status, list_hunks, accept...).
+if [ "$WITH_MCP" = 1 ]; then
+  [ -n "$CLAUDE" ] || CLAUDE="$(find_claude)" || CLAUDE=""
+  mcp_cmd="claude mcp add --scope user revu -- $REVU_BIN mcp"
+  if [ -z "$CLAUDE" ]; then
+    :
+  elif "$CLAUDE" mcp get revu >/dev/null 2>&1; then
+    say "The revu MCP server is already registered in Claude Code"
+  elif { [ "$YES" = 1 ] || { : </dev/tty; } 2>/dev/null; } &&
+       ask "Register revu as an MCP server in Claude Code, for all your projects?" y; then
+    say "Registering the revu MCP server"
+    "$CLAUDE" mcp add --scope user revu -- "$REVU_BIN" mcp >/dev/null \
+      && say "Registered: Claude can now call revu as tools (claude mcp remove revu --scope user undoes it)" \
+      || warn "could not register the MCP server; run: $mcp_cmd"
+  else
+    say "MCP server not registered. To let Claude call revu as tools: $mcp_cmd"
   fi
 fi
 
