@@ -52,42 +52,46 @@ file is usually three hunks, and revu lets you keep or undo each one separately.
 
 ## Install
 
-You need **git** and **Rust** ([rustup.rs](https://rustup.rs)). The plugin step needs Claude Code; everything else works without it.
-
-### Quick install
+On Linux or macOS (x86_64 or Apple silicon / arm64):
 
 ```bash
-git clone https://github.com/Zzareb/revu
-cd revu
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/Zzareb/revu/main/install.sh | bash
 ```
 
-The script builds and installs the `revu` binary with cargo. It then looks for Claude Code (the `claude` command on
-your PATH, or where its installers put it, such as `~/.claude/local/claude`) and checks the installed revu plugin: it
-installs it if missing, updates it if older, enables it if disabled, and leaves it alone if it is current. To update later, run `git pull` and then the script again. Options:
+The script downloads the prebuilt binary for your machine from the [latest release](https://github.com/Zzareb/revu/releases/latest),
+checks its SHA-256 and puts it in `~/.local/bin`. When no binary fits (or with `--from-source`), it builds revu with
+cargo instead, which needs **Rust 1.88+** ([rustup.rs](https://rustup.rs)). Then it looks for Claude Code (the `claude`
+command on your PATH, or where its installers put it, such as `~/.claude/local/claude`) and installs the revu plugin if
+missing, updates it if older, enables it if disabled, and leaves it alone if it is current. Run it again to update.
 
 ```bash
-./install.sh --no-plugin                 # binary only
-REVU_SRC=~/src/revu ./install.sh         # where to clone when run outside a clone
+curl -fsSL https://raw.githubusercontent.com/Zzareb/revu/main/install.sh | bash -s -- --no-plugin    # binary only
+curl -fsSL https://raw.githubusercontent.com/Zzareb/revu/main/install.sh | bash -s -- --from-source  # build with cargo
+REVU_BIN_DIR=/usr/local/bin ./install.sh   # where the binary goes (default ~/.local/bin)
 ```
+
+From a clone, `./install.sh` builds that checkout. Windows is not supported yet (revu relies on Unix paths and
+symlinks); WSL works.
 
 ### Manual install
 
+Download a `revu-<target>.tar.gz` from the [releases](https://github.com/Zzareb/revu/releases), or build it:
+
 ```bash
-cargo install --path . --locked
+cargo install --git https://github.com/Zzareb/revu --locked
 ```
 
 Then, for Claude Code, either from the terminal:
 
 ```bash
-claude plugin marketplace add /path/to/revu
+claude plugin marketplace add Zzareb/revu
 claude plugin install revu@revu
 ```
 
 or inside Claude Code:
 
 ```
-/plugin marketplace add /path/to/revu
+/plugin marketplace add Zzareb/revu
 /plugin install revu@revu
 ```
 
@@ -103,8 +107,8 @@ revu guide >> CLAUDE.md      # Claude Code without the plugin
 ### Update / uninstall
 
 ```bash
-git pull && ./install.sh                 # update
-cargo uninstall revu                     # remove the binary
+curl -fsSL https://raw.githubusercontent.com/Zzareb/revu/main/install.sh | bash   # update
+rm ~/.local/bin/revu                     # remove the binary (or: cargo uninstall revu)
 claude plugin uninstall revu@revu        # remove the plugin
 ```
 
@@ -238,6 +242,13 @@ cargo fmt --check
 ```
 
 CI runs the same three on Linux and macOS for every pull request.
+
+### Releasing
+
+Bump the version in `Cargo.toml` and `plugin/.claude-plugin/plugin.json` (a test keeps them equal), add the
+`## <version>` section to `CHANGELOG.md`, merge, then tag: `git tag v0.5.0 && git push origin v0.5.0`. The Release
+workflow checks the tag against `Cargo.toml`, builds static Linux (musl) and macOS binaries for x86_64 and arm64, and
+publishes them with their SHA-256 on a GitHub release whose notes come from the changelog.
 
 The tests drive the real binary against temporary git repositories: hunk selection, staging and reverting, and the
 review lifecycle.
