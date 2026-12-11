@@ -33,7 +33,7 @@ THE LOOP
      - your notes become the open review in .revu/feedback.md.
   4. Tell the agent to act on it. In Claude Code: /revu:feedback.
      Any other agent: \"Run `revu feedback` and address the review.\"
-     It fixes what you flagged and closes the review with `revu feedback --done`.
+     It fixes what you flagged and closes the review with `revu feedback --done <id>`.
   5. Run `revu` again to review only the follow-up.
 
 BRANCH REVIEWS
@@ -200,11 +200,14 @@ enum Cmd {
     ///
     /// This is how the agent reads what you decided in the reviewer: which hunks
     /// were rejected, your line comments and your overall note. After addressing
-    /// it, the agent runs `revu feedback --done`. Exit code 3 means no open review.
+    /// it, the agent runs `revu feedback --done <id>`. Exit code 3 means no open review;
+    /// 4 means --done was refused because the open review is not the one read.
     Feedback {
-        /// Mark the open review as addressed
-        #[arg(long)]
-        done: bool,
+        /// Mark the open review as addressed. Pass its id (printed by `revu feedback`)
+        /// so a newer review written meanwhile is not closed by mistake; without an
+        /// id, only a review that `revu feedback` already printed can be closed.
+        #[arg(long, value_name = "ID", num_args = 0..=1, default_missing_value = "")]
+        done: Option<String>,
         /// Print an earlier review (open, replaced or done) instead of the open one.
         /// Ids come from `revu history`; a unique prefix works.
         #[arg(long, value_name = "ID", conflicts_with_all = ["done", "reopen"])]
@@ -322,9 +325,12 @@ fn run() -> Result<i32> {
         Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json)),
         Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json, base.clone()),
         Some(Cmd::Reject(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Reject, s.json, base.clone()),
-        Some(Cmd::Feedback { done, json, id: Some(id), .. }) if !*done => cli::show_review(&root, id, *json),
+        Some(Cmd::Feedback { json, id: Some(id), .. }) => cli::show_review(&root, id, *json),
         Some(Cmd::Feedback { json, reopen: Some(id), .. }) => cli::reopen(&root, id, *json),
-        Some(Cmd::Feedback { done, json, .. }) => cli::feedback(&root, *done, *json),
+        Some(Cmd::Feedback { json, done: Some(id), .. }) => {
+            cli::done(&root, Some(id.as_str()).filter(|s| !s.is_empty()), *json)
+        }
+        Some(Cmd::Feedback { json, .. }) => cli::feedback(&root, *json),
         Some(Cmd::History { json }) => cli::history(&root, *json),
         Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref(), &conflicts),
         Some(Cmd::Guide) => unreachable!(),
@@ -409,9 +415,15 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
             }
             // Keep the review in progress on disk, so quitting or a crash does not lose it.
             let now = draft::capture(&app.review, &ids, &scope);
+            // A draft that cannot be saved must not end the review: warn and retry
+            // on the next change.
             if now != last_draft {
-                draft::save(&app.root, now.as_ref())?;
-                last_draft = now;
+                match draft::save(&app.root, now.as_ref()) {
+                    Ok(()) => last_draft = now,
+                    Err(e) => {
+                        app.message = Some(format!("Could not save the draft ({e:#}); your review is kept in memory."))
+                    }
+                }
             }
         }
     })();
@@ -429,7 +441,8 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
         }
         Exit::Write => {
             let out = apply::write(&app.root, &app.review, can_apply)?;
-            draft::discard(&app.root);
+            // Keep the decisions that could not be applied, so the next `revu` offers them again.
+            let _ = draft::save(&app.root, draft::capture_failed(&app.review, &ids, &scope, &out.failed).as_ref());
             let rel = |p: &std::path::Path| p.strip_prefix(&app.root).unwrap_or(p).display().to_string();
             if branch {
                 println!(
@@ -448,6 +461,9 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
             }
             for e in &out.errors {
                 eprintln!("  error: {e}");
+            }
+            if !out.failed.is_empty() {
+                eprintln!("  the decisions on those files are kept as a draft: run revu to review them again.");
             }
             println!("\nNext: in Claude Code run /revu:feedback; with any other agent, ask it to run `revu feedback`.");
             Ok(if out.errors.is_empty() { 0 } else { 1 })

@@ -85,6 +85,26 @@ pub fn write(root: &Path, review: &Review, apply_changes: bool) -> Result<Outcom
     Ok(out)
 }
 
+/// Run `git apply` with `flags` on part of `f`. Patches without context lines
+/// (`revu -U0`) need `--unidiff-zero`, or git refuses them.
+fn git_apply(root: &Path, f: &FileDiff, flags: &[&str], patch: &[u8]) -> Result<()> {
+    let mut args = vec!["apply"];
+    args.extend_from_slice(flags);
+    if f.zero_context() {
+        args.push("--unidiff-zero");
+    }
+    args.extend(["--whitespace=nowarn", "-"]);
+    git_stdin(root, &args, patch)
+}
+
+/// Submodules point at a commit of another repository: `git apply` cannot move
+/// their checkout, so revu refuses rather than report a revert that did not happen.
+fn submodule_reject(path: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "revu cannot revert a submodule; run `git submodule update -- {path}` to check out the recorded commit"
+    )
+}
+
 /// Warning for a branch-review revert that is in the working tree only.
 pub fn unstaged_note(path: &str) -> String {
     format!(
@@ -143,6 +163,7 @@ fn revert_to_base(
 ) -> Result<()> {
     let path = f.path.as_str();
     match f.kind {
+        FileKind::Submodule => return Err(submodule_reject(path)),
         FileKind::Untracked => {
             trash(root, dir, ts, path)?;
             out.reverted += 1;
@@ -174,13 +195,11 @@ fn revert_to_base(
         }
         FileKind::Modified | FileKind::Added | FileKind::Deleted => {
             let patch = f.patch(rejected);
-            git_stdin(root, &["apply", "-R", "--whitespace=nowarn", "-"], &patch)?;
+            git_apply(root, f, &["-R"], &patch)?;
             // Stage the revert too. This only fails when the index holds a different
             // version of these lines (e.g. uncommitted edits on top of a committed
             // hunk); the working tree is reverted either way, so report it.
-            if b.since_review.is_none()
-                && git_stdin(root, &["apply", "-R", "--cached", "--whitespace=nowarn", "-"], &patch).is_err()
-            {
+            if b.since_review.is_none() && git_apply(root, f, &["-R", "--cached"], &patch).is_err() {
                 out.unstaged.push(path.to_string());
             }
             out.reverted += rejected.len();
@@ -216,7 +235,8 @@ fn apply_file(
                 out.reverted += 1;
             }
         }
-        FileKind::Binary | FileKind::ModeOnly => {
+        FileKind::Submodule if !rejected.is_empty() => return Err(submodule_reject(path)),
+        FileKind::Binary | FileKind::ModeOnly | FileKind::Submodule => {
             if !accepted.is_empty() {
                 git_out(root, &["add", "--", path])?;
                 out.staged += 1;
@@ -227,14 +247,25 @@ fn apply_file(
             }
         }
         FileKind::Modified | FileKind::Added | FileKind::Deleted => {
+            // Check the revert before staging anything, so a file whose rejected
+            // hunks cannot be reverted is left exactly as it was.
+            if !rejected.is_empty() {
+                git_apply(root, f, &["-R", "--check"], &f.patch(&rejected))?;
+            }
             // Stage first: it only touches the index, so the working tree still
             // matches the diff when the rejected hunks are reversed.
             if !accepted.is_empty() {
-                git_stdin(root, &["apply", "--cached", "--whitespace=nowarn", "-"], &f.patch(&accepted))?;
+                git_apply(root, f, &["--cached"], &f.patch(&accepted))?;
                 out.staged += accepted.len();
             }
             if !rejected.is_empty() {
-                git_stdin(root, &["apply", "-R", "--whitespace=nowarn", "-"], &f.patch(&rejected))?;
+                if let Err(e) = git_apply(root, f, &["-R"], &f.patch(&rejected)) {
+                    // Undo the staging so the file is reported as untouched truthfully.
+                    if !accepted.is_empty() && git_apply(root, f, &["-R", "--cached"], &f.patch(&accepted)).is_ok() {
+                        out.staged -= accepted.len();
+                    }
+                    return Err(e);
+                }
                 out.reverted += rejected.len();
             }
         }

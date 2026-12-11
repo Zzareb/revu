@@ -56,6 +56,8 @@ pub enum FileKind {
     Untracked,
     Binary,
     ModeOnly,
+    /// A submodule whose checked-out commit changed (`Subproject commit` lines).
+    Submodule,
 }
 
 impl FileKind {
@@ -67,6 +69,7 @@ impl FileKind {
             FileKind::Untracked => "new file",
             FileKind::Binary => "binary",
             FileKind::ModeOnly => "mode change",
+            FileKind::Submodule => "submodule",
         }
     }
 }
@@ -88,6 +91,12 @@ impl FileDiff {
     /// Files whose hunks can only be accepted or rejected together.
     pub fn whole_file(&self) -> bool {
         self.kind != FileKind::Modified
+    }
+
+    /// Whether any hunk has no context lines (`-U0`, or a file rewritten end to
+    /// end): `git apply` then needs `--unidiff-zero`.
+    pub fn zero_context(&self) -> bool {
+        self.hunks.iter().any(|h| !h.synthetic && !h.lines.iter().any(|l| l.kind == LineKind::Context))
     }
 
     /// A patch containing only the given hunks of this file, byte for byte as
@@ -271,6 +280,13 @@ pub fn parse(text: &[u8]) -> Vec<FileDiff> {
     }
 
     for f in &mut files {
+        let submodule = |l: &DiffLine| l.text.starts_with("Subproject commit ");
+        if f.hunks
+            .iter()
+            .any(|h| !h.lines.is_empty() && h.lines.iter().filter(|l| l.kind != LineKind::NoNewline).all(submodule))
+        {
+            f.kind = FileKind::Submodule;
+        }
         if f.hunks.is_empty() {
             let desc = match f.kind {
                 FileKind::Binary => "binary file changed (content not shown)".to_string(),

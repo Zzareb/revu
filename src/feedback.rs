@@ -184,7 +184,8 @@ pub fn render(r: &Review, applied: bool) -> String {
         });
     }
     s.push_str(
-        "\n---\n\nWhen every item is addressed, close this review by running `revu feedback --done`. \
+        "\n---\n\nWhen every item is addressed, close this review by running `revu feedback --done <id>` \
+         (the id is on the first line `revu feedback` prints). \
          Run `revu feedback` to see whether it is still current: if the files changed since it was \
          written it is marked stale, and line numbers may be off.\n",
     );

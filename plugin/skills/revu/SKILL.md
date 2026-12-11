@@ -13,7 +13,8 @@ terminal UI and leaves feedback for you. Everything below is plain shell; add
 
 When the user says they reviewed your changes (or asks you to check the review):
 
-1. Run `revu feedback`. It prints the open review as markdown.
+1. Run `revu feedback`. It prints the open review as markdown, starting with
+   its id (`> Review <id> ...`).
    - Exit code 3 means there is no open review. Tell the user; do not guess.
    - If it starts with **Stale review**, files changed after it was written:
      re-read the code before trusting line numbers. A **Changed since this
@@ -28,8 +29,10 @@ When the user says they reviewed your changes (or asks you to check the review):
 3. Address every item: the overall note, each rejected change (follow the
    reviewer's notes), and each comment on kept changes.
 4. Leave your new edits **unstaged**, so the person reviews exactly them next.
-5. Run `revu feedback --done` to close the review, then summarize what you did
-   per item and suggest the person runs `revu` again.
+5. Run `revu feedback --done <id>` with the id from step 1 to close the review,
+   then summarize what you did per item and suggest the person runs `revu` again.
+   Exit code 4 means a newer review was written while you worked: read it with
+   `revu feedback` and address it too.
 
 ### Stage or revert hunks yourself
 
@@ -47,7 +50,8 @@ revu reject <id>...       # revert them         (also: --file PATH, --all)
   rejected. Use the same `-U` value for `list` and `accept`/`reject`.
 - `reject` is destructive for that hunk, but revu saves the full original diff
   to `.revu/backup-<time>.patch` and moves rejected new files to `.revu/trash/`.
-- Exit codes: 0 ok, 1 error, 2 unknown or ambiguous id, 3 no open review.
+- Exit codes: 0 ok, 1 error, 2 unknown or ambiguous id, 3 no open review,
+  4 `feedback --done` refused (the open review is not the one you read).
 
 ### Branch reviews
 
