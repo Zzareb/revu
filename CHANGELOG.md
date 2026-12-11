@@ -7,6 +7,11 @@
   not from the working tree, and `.revu.toml` and `.gitattributes` are never ignored nor accepted in advance.
 - Text files marked binary by `.gitattributes` (`-diff`) are shown as text, and textconv filters are not run.
 - Large new files (over 512 KB) show their first 2,000 lines instead of nothing.
+- `revu undo` refuses entries whose paths leave the repository, and `revu undo`/`revu clean` skip files in `.revu/`
+  that revu did not write.
+- Release archives carry signed build provenance; `install.sh` verifies it when `gh` is signed in. CI runs with a
+  read-only token.
+- `revu export` ignores a `GH_TOKEN`/`GITHUB_TOKEN` with characters a GitHub token never has.
 
 ### Added
 - `revu undo`: puts back the files of the last accept, reject or write, in the working tree and the index. Refuses

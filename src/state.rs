@@ -120,6 +120,18 @@ pub fn dir(root: &Path) -> PathBuf {
     root.join(".revu")
 }
 
+/// Ids revu makes: a time in milliseconds, maybe with `-n`. Anything else in `.revu/`
+/// was not written by revu and is not used to build paths or ref names.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_digit() || c == '-')
+}
+
+/// A path relative to the repository root that stays inside it.
+pub fn safe_path(path: &str) -> bool {
+    let p = Path::new(path);
+    !path.is_empty() && p.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
