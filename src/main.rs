@@ -6,18 +6,86 @@ use revu::cli::{self, Selection};
 use revu::highlight::Highlighter;
 use revu::review::{Decision, Review};
 use revu::state::{self, Live};
+use revu::diff::Base;
 use revu::{apply, diff, ui};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-/// Review code changes hunk by hunk: accept, reject, comment. Then write:
-/// accepted hunks are staged, rejected ones reverted, and your notes saved to
-/// .revu/feedback.md for your coding agent to act on.
-///
-/// Without a command, opens the interactive reviewer. The commands are for
-/// coding agents and scripts; run `revu guide` for agent instructions.
+const ABOUT: &str = "Review your coding agent's changes hunk by hunk, then hand the feedback back to it";
+
+const LONG_ABOUT: &str = "\
+revu: `git add -p` for the age of coding agents.
+
+Your agent writes code faster than you can read it. revu lets you review its
+changes like a teammate's pull request, one hunk (one block of changed lines)
+at a time: keep the good ones, throw out the bad ones, and leave a note on the
+exact line that bugs you. Then it hands everything back to the agent as a
+precise review, so it fixes what you flagged and leaves the rest alone.
+
+THE LOOP
+  1. Your agent edits your code.
+  2. Run `revu` (no command) and step through every hunk:
+     a accept, r reject, c comment on a line, C overall note.
+  3. Press w to write:
+     - accepted hunks are staged (git add),
+     - rejected hunks are reverted (new files go to .revu/trash/),
+     - your notes become the open review in .revu/feedback.md.
+  4. Tell the agent to act on it. In Claude Code: /revu:feedback.
+     Any other agent: \"Run `revu feedback` and address the review.\"
+     It fixes what you flagged and closes the review with `revu feedback --done`.
+  5. Run `revu` again to review only the follow-up.
+
+BRANCH REVIEWS
+  `revu --base main` reviews everything the current branch changes compared to
+  main: commits, staged and unstaged changes, new files. The diff starts where
+  the branch split off (the merge-base), so what main gained since stays out.
+  Accept only approves; reject reverts the hunk and stages the revert as a new
+  change to commit. Commits are never rewritten.
+
+FOR AGENTS AND SCRIPTS
+  The commands below let an agent list hunks by id, show them, accept or reject
+  them, and read the review. `revu guide` prints full instructions to paste into
+  AGENTS.md or CLAUDE.md.";
+
+const AFTER_HELP: &str = "Run `revu --help` for how revu works, the keys and examples.";
+
+const AFTER_LONG_HELP: &str = "\
+KEYS (press ? in the reviewer)
+  j k / arrows   move line              ctrl-d ctrl-u  half page
+  n N            next / prev hunk       J K / -> <-    next / prev file
+  a r            accept / reject hunk   A R            accept / reject file
+  u              reset to pending       Tab            focus the file list
+  c              comment on line        x              delete comment
+  C              overall note           t              cycle theme
+  w              write                  q              quit without writing
+
+EXAMPLES
+  revu                           review uncommitted changes and new files
+  revu -U1                       less context: smaller hunks
+  revu --base main               review the whole branch since it left main
+  revu --staged                  review what's staged (review-only)
+  revu -- HEAD~1                 any git diff arguments (review-only)
+  revu list --json               agents: hunks with their ids
+  revu reject 3fa2 --file a.rs   agents: revert one hunk and a whole file
+  revu feedback                  agents: read the open review
+  revu status                    pending changes and review state
+
+SAFETY
+  Before changing anything, revu saves the full diff to .revu/backup-<time>.patch.
+  Rejected new files are moved to .revu/trash/, never deleted. Review-only modes
+  (--staged, git diff arguments) never touch the repository.
+
+More: https://github.com/Zzareb/revu";
+
 #[derive(Parser)]
-#[command(name = "revu", version, args_conflicts_with_subcommands = true)]
+#[command(
+    name = "revu",
+    version,
+    about = ABOUT,
+    long_about = LONG_ABOUT,
+    after_help = AFTER_HELP,
+    after_long_help = AFTER_LONG_HELP
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -28,6 +96,10 @@ struct Cli {
     /// Skip untracked files
     #[arg(long, global = true)]
     no_untracked: bool,
+    /// Review the whole branch: everything since it split from REF (commits, staged,
+    /// unstaged, new files). Accepting changes nothing; rejecting stages a revert.
+    #[arg(long, global = true, value_name = "REF")]
+    base: Option<String>,
     #[command(flatten)]
     tui: TuiArgs,
 }
@@ -37,9 +109,9 @@ struct TuiArgs {
     /// Review staged changes instead of the working tree (review-only)
     #[arg(long)]
     staged: bool,
-    /// Color theme (see --list-themes; press t to cycle)
-    #[arg(long, default_value = "OneHalfDark")]
-    theme: String,
+    /// Color theme, OneHalfDark by default (see --list-themes; press t to cycle)
+    #[arg(long, value_name = "NAME")]
+    theme: Option<String>,
     /// List available themes and exit
     #[arg(long)]
     list_themes: bool,
@@ -72,6 +144,11 @@ impl Sel {
 #[derive(Subcommand)]
 enum Cmd {
     /// List unstaged hunks with their ids
+    ///
+    /// Each hunk gets a short id that stays valid while other hunks are accepted
+    /// or rejected. Pass the same -U to `list` and to `accept`/`reject`.
+    /// With --base, lists every hunk on the branch since it split from REF.
+    #[command(after_long_help = "Examples:\n  revu list\n  revu list --json --diff\n  revu list --base main")]
     List {
         /// Machine-readable output
         #[arg(long)]
@@ -81,12 +158,29 @@ enum Cmd {
         diff: bool,
     },
     /// Print the diff of hunks
+    ///
+    /// Select hunks by id, by file (--file), or all of them (--all).
+    #[command(after_long_help = "Examples:\n  revu show 3fa2 9c01\n  revu show --file src/main.rs\n  revu show --all --json")]
     Show(Sel),
     /// Stage hunks (git add, hunk by hunk)
+    ///
+    /// Accepted hunks are staged so the next `revu` only shows what is left.
+    /// With --base, accepting only approves the hunk: nothing changes.
+    #[command(after_long_help = "Examples:\n  revu accept 3fa2\n  revu accept --file README.md\n  revu accept --all")]
     Accept(Sel),
     /// Revert hunks in the working tree (new files are moved to .revu/trash/)
+    ///
+    /// The full diff is saved to .revu/backup-<time>.patch first. With --base,
+    /// the hunk is reverted in the working tree and the index, so the revert is
+    /// staged as a new change to commit; revu warns when it can only revert the
+    /// working tree because the same lines have uncommitted edits.
+    #[command(after_long_help = "Examples:\n  revu reject 3fa2\n  revu reject --file scratch.txt\n  revu reject --base main 9c01")]
     Reject(Sel),
     /// Print the open review written by a person, or close it with --done
+    ///
+    /// This is how the agent reads what you decided in the reviewer: which hunks
+    /// were rejected, your line comments and your overall note. After addressing
+    /// it, the agent runs `revu feedback --done`. Exit code 3 means no open review.
     Feedback {
         /// Mark the open review as addressed
         #[arg(long)]
@@ -96,6 +190,8 @@ enum Cmd {
         json: bool,
     },
     /// Summary of unstaged changes and the review state (none, open, stale, done)
+    ///
+    /// A review is stale when the code changed after it was written.
     Status {
         /// Machine-readable output
         #[arg(long)]
@@ -103,6 +199,20 @@ enum Cmd {
     },
     /// Print instructions for coding agents (paste into AGENTS.md or CLAUDE.md)
     Guide,
+}
+
+impl Cmd {
+    fn name(&self) -> &'static str {
+        match self {
+            Cmd::List { .. } => "list",
+            Cmd::Show(_) => "show",
+            Cmd::Accept(_) => "accept",
+            Cmd::Reject(_) => "reject",
+            Cmd::Feedback { .. } => "feedback",
+            Cmd::Status { .. } => "status",
+            Cmd::Guide => "guide",
+        }
+    }
 }
 
 fn main() {
@@ -118,6 +228,18 @@ fn main() {
 
 fn run() -> Result<i32> {
     let cli = Cli::parse();
+    let t = &cli.tui;
+    if let Some(cmd) = &cli.cmd {
+        let tui_only = [
+            (t.staged, "--staged"),
+            (t.theme.is_some(), "--theme"),
+            (t.list_themes, "--list-themes"),
+            (!t.git_args.is_empty(), "`-- <git args>`"),
+        ];
+        if let Some((_, flag)) = tui_only.iter().find(|(set, _)| *set) {
+            bail!("{flag} only applies to the interactive reviewer, not to `revu {}`", cmd.name());
+        }
+    }
     if cli.tui.list_themes {
         Highlighter::theme_names().iter().for_each(|n| println!("{n}"));
         return Ok(0);
@@ -127,36 +249,50 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     let root = diff::repo_root()?;
-    let load = || diff::load(&root, &[], !cli.no_untracked, cli.context);
+    let base = cli.base.as_deref().map(|b| Base::resolve(&root, b)).transpose()?;
+    let base_args = base.as_ref().map(Base::diff_args).unwrap_or_default();
+    let load = || diff::load(&root, &base_args, !cli.no_untracked, cli.context);
 
     match &cli.cmd {
-        None => tui(&cli, root),
+        None => tui(&cli, root, base),
         Some(Cmd::List { json, diff }) => Ok(cli::list(&load()?, *json, *diff)),
         Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json)),
-        Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json),
-        Some(Cmd::Reject(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Reject, s.json),
+        Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json, base.clone()),
+        Some(Cmd::Reject(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Reject, s.json, base.clone()),
         Some(Cmd::Feedback { done, json }) => cli::feedback(&root, *done, *json),
-        Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json),
+        Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref()),
         Some(Cmd::Guide) => unreachable!(),
     }
 }
 
-fn tui(cli: &Cli, root: PathBuf) -> Result<i32> {
+fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
     let mut git_args = cli.tui.git_args.clone();
     if cli.tui.staged {
         git_args.insert(0, "--staged".into());
     }
+    if base.is_some() && !git_args.is_empty() {
+        bail!("--base cannot be combined with --staged or git diff arguments");
+    }
     let can_apply = git_args.is_empty();
+    if let Some(b) = &base {
+        git_args = b.diff_args();
+    }
     let files = diff::load(&root, &git_args, can_apply && !cli.no_untracked, cli.context)?;
     if files.is_empty() {
-        println!("revu: no changes to review.");
+        match &base {
+            Some(b) => println!("revu: no changes on {} since {}.", b.branch, b.name),
+            None => println!("revu: no changes to review."),
+        }
         return Ok(0);
     }
     if !std::io::stdout().is_terminal() {
         bail!("the reviewer needs an interactive terminal (agents: see `revu guide`)");
     }
-    let hl = Highlighter::new(&cli.tui.theme)?;
-    let mut app = App::new(root, Review::new(files), can_apply, hl);
+    let hl = Highlighter::new(cli.tui.theme.as_deref().unwrap_or("OneHalfDark"))?;
+    let mut review = Review::new(files);
+    review.base = base;
+    let branch = review.base.is_some();
+    let mut app = App::new(root, review, can_apply, hl);
     if let Ok((Some(st), live @ (Live::Open | Live::Stale))) = state::live(&app.root) {
         app.open_review = Some(format!("{} review from {}", live.as_str(), state::ago(st.created)));
     }
@@ -184,13 +320,18 @@ fn tui(cli: &Cli, root: PathBuf) -> Result<i32> {
         Exit::Write => {
             let out = apply::write(&app.root, &app.review, can_apply)?;
             let rel = |p: &std::path::Path| p.strip_prefix(&app.root).unwrap_or(p).display().to_string();
-            if can_apply {
+            if branch {
+                println!("revu: reverted {} hunk(s); the reverts are staged as a new change, commit them.", out.reverted);
+            } else if can_apply {
                 println!("revu: staged {} hunk(s), reverted {}.", out.staged, out.reverted);
             }
             if let Some(b) = &out.backup {
                 println!("  original diff saved: {}", rel(b));
             }
             println!("  feedback: {}", rel(&out.feedback));
+            for p in &out.unstaged {
+                eprintln!("  warning: {}", apply::unstaged_note(p));
+            }
             for e in &out.errors {
                 eprintln!("  error: {e}");
             }
