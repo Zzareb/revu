@@ -1,0 +1,178 @@
+//! End-to-end tests of the agent CLI and the review lifecycle, run through the real binary.
+
+use revu::apply;
+use revu::diff;
+use revu::review::{Decision, Review};
+use revu::state::{self, Live};
+use serde_json::Value;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Run revu; returns (exit code, stdout, stderr).
+fn revu(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_revu")).current_dir(dir).args(args).output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn json(dir: &Path, args: &[&str]) -> Value {
+    let (code, out, err) = revu(dir, args);
+    assert!(code == 0, "revu {args:?} exited {code}: {err}");
+    serde_json::from_str(&out).unwrap_or_else(|e| panic!("bad json from {args:?}: {e}\n{out}"))
+}
+
+fn numbered(n: usize) -> String {
+    (1..=n).map(|i| format!("line {i}\n")).collect()
+}
+
+fn repo() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "t@example.com"]);
+    git(root, &["config", "user.name", "t"]);
+    fs::write(root.join("a.txt"), numbered(40)).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "init"]);
+    // Three separate hunks in a.txt and one new file.
+    let edited = numbered(40)
+        .replace("line 2\n", "line TWO\n")
+        .replace("line 20\n", "line TWENTY\n")
+        .replace("line 38\n", "line 38\nextra\n");
+    fs::write(root.join("a.txt"), edited).unwrap();
+    fs::write(root.join("new.rs"), "fn x() {}\n").unwrap();
+    tmp
+}
+
+fn ids(list: &Value) -> Vec<String> {
+    list["hunks"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn agent_can_list_show_accept_and_reject_by_id() {
+    let tmp = repo();
+    let root = tmp.path();
+
+    let list = json(root, &["list", "--json"]);
+    let all = ids(&list);
+    assert_eq!(all.len(), 4, "{list}");
+    let h = &list["hunks"][1];
+    assert_eq!(h["file"], "a.txt");
+    assert_eq!((h["added"].as_u64(), h["removed"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(list["hunks"][3]["kind"], "new file");
+
+    let shown = json(root, &["show", "--json", &all[1][..5]]);
+    assert!(shown["hunks"][0]["diff"].as_str().unwrap().contains("+line TWENTY"));
+
+    // Accept the middle hunk; the others keep their ids.
+    let res = json(root, &["accept", "--json", &all[1]]);
+    assert_eq!(res["staged"], 1);
+    assert!(git(root, &["diff", "--cached"]).contains("+line TWENTY"));
+    let after = ids(&json(root, &["list", "--json"]));
+    assert_eq!(after, vec![all[0].clone(), all[2].clone(), all[3].clone()]);
+
+    // Reject the first hunk by id and the new file by path.
+    let (code, out, _) = revu(root, &["reject", &all[0], "--file", "new.rs"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("reverted 2 hunk(s)"), "{out}");
+    let a = fs::read_to_string(root.join("a.txt")).unwrap();
+    assert!(a.contains("line 2\n") && !a.contains("line TWO") && a.contains("extra"));
+    assert!(!root.join("new.rs").exists());
+    assert_eq!(ids(&json(root, &["list", "--json"])), vec![all[2].clone()]);
+
+    // Selection errors use exit code 2.
+    assert_eq!(revu(root, &["accept", "ffffffff"]).0, 2);
+    assert_eq!(revu(root, &["accept", "ab"]).0, 2);
+    assert_eq!(revu(root, &["reject", "--file", "nope.txt"]).0, 2);
+    assert_eq!(revu(root, &["accept"]).0, 2);
+
+    let (code, _, _) = revu(root, &["accept", "--all"]);
+    assert_eq!(code, 0);
+    assert_eq!(json(root, &["status", "--json"])["changes"]["hunks"], 0);
+}
+
+#[test]
+fn review_lifecycle_open_stale_done_with_history() {
+    let tmp = repo();
+    let root = tmp.path();
+
+    assert_eq!(revu(root, &["feedback"]).0, 3);
+    assert_eq!(json(root, &["feedback", "--json"])["status"], "none");
+    assert_eq!(revu(root, &["feedback", "--done"]).0, 3);
+
+    // A person writes a review: reject the first hunk with a note.
+    let files = diff::load(root, &[], true, 3).unwrap();
+    let mut r = Review::new(files);
+    r.decide(0, 0, Decision::Reject);
+    r.decide(0, 1, Decision::Accept);
+    r.comments.insert((0, 0, None), "keep the old name".into());
+    let out = apply::write(root, &r, true).unwrap();
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    let first = out.review.unwrap();
+
+    let fb = json(root, &["feedback", "--json"]);
+    assert_eq!(fb["status"], "open");
+    assert_eq!(fb["rejected"], 1);
+    assert!(fb["markdown"].as_str().unwrap().contains("keep the old name"));
+    let (code, text, _) = revu(root, &["feedback"]);
+    assert_eq!(code, 0);
+    assert!(text.contains("revu feedback --done") && !text.contains("Stale review"));
+
+    // Committing the reviewed work does not make the review stale...
+    git(root, &["commit", "-qm", "reviewed"]);
+    assert_eq!(state::live(root).unwrap().1, Live::Open);
+    // ...editing a file does (and undoing the edit makes it current again)...
+    let saved = fs::read_to_string(root.join("a.txt")).unwrap();
+    fs::write(root.join("a.txt"), "changed\n").unwrap();
+    assert_eq!(state::live(root).unwrap().1, Live::Stale);
+    let (_, text, _) = revu(root, &["feedback"]);
+    assert!(text.starts_with("> **Stale review:**"), "{text}");
+    fs::write(root.join("a.txt"), saved).unwrap();
+    assert_eq!(state::live(root).unwrap().1, Live::Open);
+    // ...and so does adding a file.
+    fs::write(root.join("brand_new.txt"), "x\n").unwrap();
+    assert_eq!(json(root, &["status", "--json"])["review"]["status"], "stale");
+    fs::remove_file(root.join("brand_new.txt")).unwrap();
+
+    // Done closes it; feedback.md goes away, history stays.
+    let (code, out, _) = revu(root, &["feedback", "--done"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(json(root, &["feedback", "--json"])["status"], "done");
+    assert_eq!(revu(root, &["feedback"]).0, 3);
+    assert!(!root.join(".revu/feedback.md").exists());
+    assert!(state::history_path(root, &first.id).exists());
+    assert_eq!(revu(root, &["feedback", "--done"]).0, 3);
+
+    // A new review gets its own history entry; nothing is overwritten.
+    let files = diff::load(root, &[], true, 3).unwrap();
+    let r = Review::new(files);
+    let second = apply::write(root, &r, true).unwrap().review.unwrap();
+    assert_ne!(first.id, second.id);
+    assert_eq!(fs::read_dir(root.join(".revu/history")).unwrap().count(), 2);
+    assert_eq!(json(root, &["feedback", "--json"])["id"], second.id.as_str());
+
+    // .revu never shows up as a change.
+    assert!(!git(root, &["status", "--porcelain"]).contains(".revu"));
+    assert!(json(root, &["list", "--json"])["hunks"].as_array().unwrap().iter().all(|h| h["file"] != ".revu"));
+}
+
+#[test]
+fn guide_works_outside_a_repo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (code, out, _) = revu(tmp.path(), &["guide"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("revu feedback --done"));
+    let (code, _, err) = revu(tmp.path(), &["list"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("git repository"), "{err}");
+}

@@ -1,0 +1,364 @@
+//! Non-interactive commands for agents and scripts.
+//!
+//! Exit codes: 0 success, 1 error, 2 bad selection (unknown/ambiguous id),
+//! 3 no open review (`revu feedback` in text mode).
+
+use crate::apply;
+use crate::diff::{FileDiff, LineKind};
+use crate::review::{Decision, Review};
+use crate::state::{self, Live};
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::IsTerminal;
+use std::path::Path;
+
+pub const EXIT_SELECTION: i32 = 2;
+pub const EXIT_NO_REVIEW: i32 = 3;
+
+fn fnv1a(parts: &[&[u8]]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for p in parts {
+        for b in *p {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Stable short ids for every hunk. They hash the file path and the hunk's
+/// lines but not its `@@` line numbers, so an id survives other hunks of the
+/// same file being accepted or reverted.
+pub fn hunk_ids(files: &[FileDiff]) -> Vec<Vec<String>> {
+    let mut seen: HashMap<u64, usize> = HashMap::new();
+    files
+        .iter()
+        .map(|f| {
+            f.hunks
+                .iter()
+                .map(|h| {
+                    let body = if h.synthetic {
+                        format!("{:?}{}", f.kind, h.header)
+                    } else {
+                        h.raw.split_once('\n').map(|(_, b)| b.to_string()).unwrap_or_default()
+                    };
+                    let mut x = fnv1a(&[f.path.as_bytes(), body.as_bytes()]);
+                    let n = seen.entry(x).or_insert(0);
+                    *n += 1;
+                    if *n > 1 {
+                        x = fnv1a(&[f.path.as_bytes(), body.as_bytes(), n.to_string().as_bytes()]);
+                    }
+                    format!("{:08x}", (x >> 32) as u32 ^ x as u32)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Selection {
+    pub ids: Vec<String>,
+    pub files: Vec<String>,
+    pub all: bool,
+}
+
+/// Resolve a selection to (file, hunk) pairs. Ids may be unique prefixes (min 4 chars).
+pub fn resolve(files: &[FileDiff], ids: &[Vec<String>], sel: &Selection) -> std::result::Result<Vec<(usize, usize)>, String> {
+    let all: Vec<(usize, usize)> =
+        ids.iter().enumerate().flat_map(|(f, hs)| (0..hs.len()).map(move |h| (f, h))).collect();
+    if sel.all {
+        return Ok(all);
+    }
+    let mut out = Vec::new();
+    for raw in &sel.ids {
+        let id = raw.trim().to_ascii_lowercase();
+        if id.len() < 4 {
+            return Err(format!("hunk id {raw:?} is too short (use at least 4 characters)"));
+        }
+        let m: Vec<_> = all.iter().copied().filter(|&(f, h)| ids[f][h].starts_with(&id)).collect();
+        match m.len() {
+            0 => return Err(format!("no hunk with id {raw:?} (run `revu list` for current ids)")),
+            1 => out.push(m[0]),
+            _ => return Err(format!("hunk id {raw:?} is ambiguous; use more characters")),
+        }
+    }
+    for p in &sel.files {
+        let p = p.trim_start_matches("./");
+        let Some(fi) = files.iter().position(|f| f.path == p) else {
+            return Err(format!("no changes in file {p:?} (paths are relative to the repo root)"));
+        };
+        out.extend((0..files[fi].hunks.len()).map(|h| (fi, h)));
+    }
+    if out.is_empty() {
+        return Err("nothing selected: give hunk ids, --file PATH or --all".into());
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+fn counts(f: &FileDiff, hi: usize) -> (usize, usize) {
+    let h = &f.hunks[hi];
+    let add = h.lines.iter().filter(|l| l.kind == LineKind::Add).count();
+    let del = h.lines.iter().filter(|l| l.kind == LineKind::Del).count();
+    (add, del)
+}
+
+fn hunk_json(f: &FileDiff, hi: usize, id: &str, with_diff: bool) -> Value {
+    let h = &f.hunks[hi];
+    let (add, del) = counts(f, hi);
+    let mut v = json!({
+        "id": id,
+        "file": f.path,
+        "kind": f.kind.label(),
+        "header": h.header,
+        "old_start": h.old_start,
+        "old_lines": h.old_len,
+        "new_start": h.new_start,
+        "new_lines": h.new_len,
+        "added": add,
+        "removed": del,
+        "whole_file": f.whole_file(),
+    });
+    if with_diff {
+        v["diff"] = if h.synthetic { Value::Null } else { Value::String(h.raw.clone()) };
+    }
+    v
+}
+
+fn print_json(v: &Value) {
+    println!("{}", serde_json::to_string_pretty(v).expect("json"));
+}
+
+pub fn list(files: &[FileDiff], json_out: bool, with_diff: bool) -> i32 {
+    let ids = hunk_ids(files);
+    if json_out {
+        let hunks: Vec<Value> = files
+            .iter()
+            .enumerate()
+            .flat_map(|(fi, f)| (0..f.hunks.len()).map(move |hi| (fi, f, hi)))
+            .map(|(fi, f, hi)| hunk_json(f, hi, &ids[fi][hi], with_diff))
+            .collect();
+        print_json(&json!({ "files": files.len(), "hunks": hunks }));
+        return 0;
+    }
+    if files.is_empty() {
+        println!("No changes.");
+        return 0;
+    }
+    let w = files.iter().map(|f| f.path.chars().count()).max().unwrap_or(0);
+    let mut n = 0;
+    for (f, file_ids) in files.iter().zip(&ids) {
+        for (hi, id) in file_ids.iter().enumerate() {
+            n += 1;
+            let (add, del) = counts(f, hi);
+            let what = if f.hunks[hi].synthetic {
+                f.hunks[hi].header.clone()
+            } else {
+                let tag = if f.whole_file() { format!("[{}] ", f.kind.label()) } else { String::new() };
+                format!("{tag}{}  +{add} -{del}", f.hunks[hi].header)
+            };
+            println!("{id}  {:<w$}  {what}", f.path);
+            if with_diff && !f.hunks[hi].synthetic {
+                print!("{}", f.hunks[hi].raw);
+                println!();
+            }
+        }
+    }
+    if std::io::stdout().is_terminal() {
+        eprintln!("\n{n} hunk(s) in {} file(s). `revu show <id>` · `revu accept <id>` · `revu reject <id>`", files.len());
+    }
+    0
+}
+
+pub fn show(files: &[FileDiff], sel: &Selection, json_out: bool) -> i32 {
+    let ids = hunk_ids(files);
+    let picked = match resolve(files, &ids, sel) {
+        Ok(p) => p,
+        Err(e) => return selection_error(&e, json_out),
+    };
+    if json_out {
+        let hunks: Vec<Value> = picked.iter().map(|&(f, h)| hunk_json(&files[f], h, &ids[f][h], true)).collect();
+        print_json(&json!({ "hunks": hunks }));
+        return 0;
+    }
+    for (i, &(fi, hi)) in picked.iter().enumerate() {
+        let f = &files[fi];
+        if i > 0 {
+            println!();
+        }
+        println!("# {}  {}  ({})", ids[fi][hi], f.path, f.kind.label());
+        let h = &f.hunks[hi];
+        if h.synthetic {
+            println!("{}", h.header);
+        } else {
+            print!("{}", h.raw);
+        }
+    }
+    0
+}
+
+fn selection_error(e: &str, json_out: bool) -> i32 {
+    if json_out {
+        print_json(&json!({ "error": e }));
+    } else {
+        eprintln!("revu: {e}");
+    }
+    EXIT_SELECTION
+}
+
+/// Accept (stage) or reject (revert) the selected hunks right away.
+pub fn decide(root: &Path, files: Vec<FileDiff>, sel: &Selection, d: Decision, json_out: bool) -> Result<i32> {
+    let ids = hunk_ids(&files);
+    let picked = match resolve(&files, &ids, sel) {
+        Ok(p) => p,
+        Err(e) => return Ok(selection_error(&e, json_out)),
+    };
+    let mut review = Review::new(files);
+    for &(f, h) in &picked {
+        review.decide(f, h, d);
+    }
+    // Whole-file changes expand to every hunk of the file; report what actually happens.
+    let affected: Vec<String> = review
+        .decisions
+        .iter()
+        .enumerate()
+        .flat_map(|(f, ds)| ds.iter().enumerate().filter(|(_, x)| **x == d).map(move |(h, _)| (f, h)))
+        .map(|(f, h)| ids[f][h].clone())
+        .collect();
+    let out = apply::apply(root, &review)?;
+    let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
+    let action = if d == Decision::Accept { "accept" } else { "reject" };
+    if json_out {
+        print_json(&json!({
+            "action": action,
+            "hunks": affected,
+            "staged": out.staged,
+            "reverted": out.reverted,
+            "backup": out.backup.as_deref().map(rel),
+            "errors": out.errors,
+        }));
+    } else {
+        if d == Decision::Accept {
+            println!("staged {} hunk(s): {}", affected.len(), affected.join(" "));
+        } else {
+            println!("reverted {} hunk(s): {}", affected.len(), affected.join(" "));
+        }
+        if let Some(b) = &out.backup {
+            println!("original diff saved: {}", rel(b));
+        }
+        for e in &out.errors {
+            eprintln!("revu: error: {e}");
+        }
+    }
+    Ok(if out.errors.is_empty() { 0 } else { 1 })
+}
+
+fn review_json(root: &Path, st: Option<&state::ReviewState>, live: Live, with_markdown: bool) -> Result<Value> {
+    let mut v = json!({ "status": live.as_str() });
+    if let Some(st) = st {
+        v["id"] = json!(st.id);
+        v["created"] = json!(st.created);
+        v["created_ago"] = json!(state::ago(st.created));
+        v["applied"] = json!(st.applied);
+        v["accepted"] = json!(st.accepted);
+        v["rejected"] = json!(st.rejected);
+        v["pending"] = json!(st.pending);
+        v["path"] = json!(state::history_path(root, &st.id).strip_prefix(root).unwrap_or(Path::new("")).display().to_string());
+        if let Some(d) = st.done_at {
+            v["done_at"] = json!(d);
+        }
+        if with_markdown && matches!(live, Live::Open | Live::Stale) {
+            v["markdown"] = json!(state::markdown(root, st)?);
+        }
+    }
+    Ok(v)
+}
+
+const STALE_BANNER: &str = "> **Stale review:** files changed after this review was written. \
+Line numbers and diffs below may not match the code any more; re-read the code before editing.\n\n";
+
+/// Print the open review, or close it with `done`.
+pub fn feedback(root: &Path, done: bool, json_out: bool) -> Result<i32> {
+    if done {
+        return Ok(match state::mark_done(root) {
+            Ok(st) => {
+                if json_out {
+                    print_json(&review_json(root, Some(&st), Live::Done, false)?);
+                } else {
+                    println!("revu: review {} marked done.", st.id);
+                }
+                0
+            }
+            Err(e) => {
+                if json_out {
+                    print_json(&json!({ "error": e.to_string() }));
+                } else {
+                    eprintln!("revu: {e}");
+                }
+                EXIT_NO_REVIEW
+            }
+        });
+    }
+    let (st, live) = state::live(root)?;
+    if json_out {
+        print_json(&review_json(root, st.as_ref(), live, true)?);
+        return Ok(0);
+    }
+    match (live, st) {
+        (Live::Open | Live::Stale, Some(st)) => {
+            if live == Live::Stale {
+                print!("{STALE_BANNER}");
+            }
+            print!("{}", state::markdown(root, &st)?);
+            Ok(0)
+        }
+        (Live::Done, Some(st)) => {
+            eprintln!(
+                "revu: no open review (the last one, {}, was marked done {}).",
+                st.id,
+                state::ago(st.done_at.unwrap_or(st.created))
+            );
+            Ok(EXIT_NO_REVIEW)
+        }
+        _ => {
+            eprintln!("revu: no review yet. A person writes one by running `revu` and pressing w.");
+            Ok(EXIT_NO_REVIEW)
+        }
+    }
+}
+
+/// One-shot overview of pending changes and the review state.
+pub fn status(root: &Path, files: &[FileDiff], json_out: bool) -> Result<i32> {
+    let hunks: usize = files.iter().map(|f| f.hunks.len()).sum();
+    let (st, live) = state::live(root)?;
+    if json_out {
+        print_json(&json!({
+            "changes": { "files": files.len(), "hunks": hunks },
+            "review": review_json(root, st.as_ref(), live, false)?,
+        }));
+        return Ok(0);
+    }
+    println!("changes: {} file(s), {hunks} hunk(s) not staged", files.len());
+    let line = match (&st, live) {
+        (Some(st), Live::Open) => format!(
+            "open ({}): {} rejected, {} accepted. Read it with `revu feedback`.",
+            state::ago(st.created),
+            st.rejected,
+            st.accepted
+        ),
+        (Some(st), Live::Stale) => format!(
+            "stale ({}): files changed since it was written. Read it with `revu feedback`.",
+            state::ago(st.created)
+        ),
+        (Some(st), Live::Done) => format!("done ({})", state::ago(st.done_at.unwrap_or(st.created))),
+        _ => "none".into(),
+    };
+    println!("review:  {line}");
+    Ok(0)
+}
+
+pub const GUIDE: &str = include_str!("../docs/agent-guide.md");

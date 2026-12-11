@@ -1,27 +1,42 @@
 use anyhow::{bail, Result};
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use revu::app::{App, Exit};
+use revu::cli::{self, Selection};
 use revu::highlight::Highlighter;
-use revu::review::Review;
+use revu::review::{Decision, Review};
+use revu::state::{self, Live};
 use revu::{apply, diff, ui};
 use std::io::IsTerminal;
+use std::path::PathBuf;
 
 /// Review code changes hunk by hunk: accept, reject, comment. Then write:
 /// accepted hunks are staged, rejected ones reverted, and your notes saved to
 /// .revu/feedback.md for your coding agent to act on.
+///
+/// Without a command, opens the interactive reviewer. The commands are for
+/// coding agents and scripts; run `revu guide` for agent instructions.
 #[derive(Parser)]
-#[command(name = "revu", version)]
+#[command(name = "revu", version, args_conflicts_with_subcommands = true)]
 struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+    /// Lines of context around changes; fewer lines split edits into more, smaller hunks.
+    /// Hunk ids depend on it, so use the same value for `list` and `accept`/`reject`.
+    #[arg(short = 'U', long = "unified", default_value_t = 3, global = true)]
+    context: u32,
+    /// Skip untracked files
+    #[arg(long, global = true)]
+    no_untracked: bool,
+    #[command(flatten)]
+    tui: TuiArgs,
+}
+
+#[derive(Args)]
+struct TuiArgs {
     /// Review staged changes instead of the working tree (review-only)
     #[arg(long)]
     staged: bool,
-    /// Skip untracked files
-    #[arg(long)]
-    no_untracked: bool,
-    /// Lines of context around changes; lower values split edits into more, smaller hunks
-    #[arg(short = 'U', long = "unified", default_value_t = 3)]
-    context: u32,
     /// Color theme (see --list-themes; press t to cycle)
     #[arg(long, default_value = "OneHalfDark")]
     theme: String,
@@ -33,28 +48,118 @@ struct Cli {
     git_args: Vec<String>,
 }
 
-fn main() -> Result<()> {
+#[derive(Args)]
+struct Sel {
+    /// Hunk ids from `revu list` (unique prefixes of 4+ characters work)
+    ids: Vec<String>,
+    /// Select every hunk of this file (path relative to the repo root); repeatable
+    #[arg(long = "file", value_name = "PATH")]
+    files: Vec<String>,
+    /// Select every hunk
+    #[arg(long)]
+    all: bool,
+    /// Machine-readable output
+    #[arg(long)]
+    json: bool,
+}
+
+impl Sel {
+    fn selection(&self) -> Selection {
+        Selection { ids: self.ids.clone(), files: self.files.clone(), all: self.all }
+    }
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// List unstaged hunks with their ids
+    List {
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+        /// Include each hunk's diff
+        #[arg(long)]
+        diff: bool,
+    },
+    /// Print the diff of hunks
+    Show(Sel),
+    /// Stage hunks (git add, hunk by hunk)
+    Accept(Sel),
+    /// Revert hunks in the working tree (new files are moved to .revu/trash/)
+    Reject(Sel),
+    /// Print the open review written by a person, or close it with --done
+    Feedback {
+        /// Mark the open review as addressed
+        #[arg(long)]
+        done: bool,
+        /// Machine-readable output (always exits 0; see "status")
+        #[arg(long)]
+        json: bool,
+    },
+    /// Summary of unstaged changes and the review state (none, open, stale, done)
+    Status {
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print instructions for coding agents (paste into AGENTS.md or CLAUDE.md)
+    Guide,
+}
+
+fn main() {
+    let code = match run() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("revu: {e:#}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run() -> Result<i32> {
     let cli = Cli::parse();
-    if cli.list_themes {
+    if cli.tui.list_themes {
         Highlighter::theme_names().iter().for_each(|n| println!("{n}"));
-        return Ok(());
+        return Ok(0);
+    }
+    if let Some(Cmd::Guide) = cli.cmd {
+        print!("{}", cli::GUIDE);
+        return Ok(0);
     }
     let root = diff::repo_root()?;
-    let mut git_args = cli.git_args.clone();
-    if cli.staged {
+    let load = || diff::load(&root, &[], !cli.no_untracked, cli.context);
+
+    match &cli.cmd {
+        None => tui(&cli, root),
+        Some(Cmd::List { json, diff }) => Ok(cli::list(&load()?, *json, *diff)),
+        Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json)),
+        Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json),
+        Some(Cmd::Reject(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Reject, s.json),
+        Some(Cmd::Feedback { done, json }) => cli::feedback(&root, *done, *json),
+        Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json),
+        Some(Cmd::Guide) => unreachable!(),
+    }
+}
+
+fn tui(cli: &Cli, root: PathBuf) -> Result<i32> {
+    let mut git_args = cli.tui.git_args.clone();
+    if cli.tui.staged {
         git_args.insert(0, "--staged".into());
     }
     let can_apply = git_args.is_empty();
     let files = diff::load(&root, &git_args, can_apply && !cli.no_untracked, cli.context)?;
     if files.is_empty() {
         println!("revu: no changes to review.");
-        return Ok(());
+        return Ok(0);
     }
     if !std::io::stdout().is_terminal() {
-        bail!("revu needs an interactive terminal");
+        bail!("the reviewer needs an interactive terminal (agents: see `revu guide`)");
     }
-    let hl = Highlighter::new(&cli.theme)?;
+    let hl = Highlighter::new(&cli.tui.theme)?;
     let mut app = App::new(root, Review::new(files), can_apply, hl);
+    if let Ok((Some(st), live @ (Live::Open | Live::Stale))) = state::live(&app.root) {
+        app.open_review = Some(format!("{} review from {}", live.as_str(), state::ago(st.created)));
+    }
 
     let mut terminal = ratatui::init();
     let result = (|| -> Result<Exit> {
@@ -72,7 +177,10 @@ fn main() -> Result<()> {
     ratatui::restore();
 
     match result? {
-        Exit::Quit => println!("revu: quit without writing."),
+        Exit::Quit => {
+            println!("revu: quit without writing.");
+            Ok(0)
+        }
         Exit::Write => {
             let out = apply::write(&app.root, &app.review, can_apply)?;
             let rel = |p: &std::path::Path| p.strip_prefix(&app.root).unwrap_or(p).display().to_string();
@@ -86,11 +194,8 @@ fn main() -> Result<()> {
             for e in &out.errors {
                 eprintln!("  error: {e}");
             }
-            println!("\nNext: in Claude Code run /revu:feedback");
-            if !out.errors.is_empty() {
-                std::process::exit(1);
-            }
+            println!("\nNext: in Claude Code run /revu:feedback; with any other agent, ask it to run `revu feedback`.");
+            Ok(if out.errors.is_empty() { 0 } else { 1 })
         }
     }
-    Ok(())
 }

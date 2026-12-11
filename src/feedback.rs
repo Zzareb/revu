@@ -140,5 +140,10 @@ pub fn render(r: &Review, applied: bool) -> String {
     if rejected.is_empty() && commented.is_empty() && r.note.trim().is_empty() {
         s.push_str("No change requests. Everything reviewed was accepted.\n");
     }
+    s.push_str(
+        "\n---\n\nWhen every item is addressed, close this review by running `revu feedback --done`. \
+         Run `revu feedback` to see whether it is still current: if the files changed since it was \
+         written it is marked stale, and line numbers may be off.\n",
+    );
     s
 }
