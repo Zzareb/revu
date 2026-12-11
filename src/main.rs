@@ -9,7 +9,7 @@ use revu::diff::Base;
 use revu::highlight::Highlighter;
 use revu::review::{Decision, Review};
 use revu::state::{self, Live};
-use revu::{apply, diff, draft, ui};
+use revu::{apply, diff, draft, housekeeping, ui};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
@@ -264,6 +264,51 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Commit what is staged, with a message built from the last review
+    ///
+    /// The message says what was accepted and rejected, lists the rejected
+    /// changes and the reviewer's note. After a branch review, this commits the
+    /// staged reverts.
+    #[command(after_long_help = "Examples:\n  revu commit\n  revu commit --edit\n  revu commit --dry-run")]
+    Commit {
+        /// Open the message in your editor first
+        #[arg(long)]
+        edit: bool,
+        /// Print the message, commit nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Post the last review on its GitHub pull request (needs the `gh` CLI)
+    ///
+    /// The overall note becomes the review's body and every line comment an
+    /// inline comment (rejected hunks are flagged). Comments land on the lines
+    /// of the pull request's diff, so export a branch review of committed work:
+    /// `revu --base main`, write, commit, push, then `revu export`.
+    #[command(after_long_help = "Examples:\n  revu export\n  revu export --pr 12\n  revu export --dry-run")]
+    Export {
+        /// Pull request number (default: the open one for the current branch)
+        #[arg(long, value_name = "N")]
+        pr: Option<u64>,
+        /// Print the request body, post nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete old backups, trash and undo data, and old reviews
+    ///
+    /// Keeps the newest reviews and the open one. Nothing in git history is
+    /// touched; only files under .revu/ and revu's own refs.
+    #[command(after_long_help = "Examples:\n  revu clean --dry-run\n  revu clean --keep 5 --days 7")]
+    Clean {
+        /// Reviews to keep (newest first)
+        #[arg(long, default_value_t = 20)]
+        keep: usize,
+        /// Keep backups, trash and undo data younger than this many days
+        #[arg(long, default_value_t = 30)]
+        days: u64,
+        /// List what would be deleted, delete nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// List every review written in this repo, and which files changed since each
     ///
     /// Each review keeps the modification time and MD5 of the files it covered,
@@ -300,6 +345,9 @@ impl Cmd {
             Cmd::History { .. } => "history",
             Cmd::Reply { .. } => "reply",
             Cmd::Undo { .. } => "undo",
+            Cmd::Commit { .. } => "commit",
+            Cmd::Export { .. } => "export",
+            Cmd::Clean { .. } => "clean",
             Cmd::Guide => "guide",
         }
     }
@@ -351,8 +399,18 @@ fn run() -> Result<i32> {
         );
     }
     let base = if cli.since_review
-        && cli.cmd.as_ref().is_none_or(|c| !matches!(c, Cmd::Feedback { .. } | Cmd::History { .. } | Cmd::Reply { .. }))
-    {
+        && cli.cmd.as_ref().is_none_or(|c| {
+            !matches!(
+                c,
+                Cmd::Feedback { .. }
+                    | Cmd::History { .. }
+                    | Cmd::Reply { .. }
+                    | Cmd::Undo { .. }
+                    | Cmd::Commit { .. }
+                    | Cmd::Export { .. }
+                    | Cmd::Clean { .. }
+            )
+        }) {
         let Some(st) = state::load(&root)? else {
             bail!("--since-review: no review has been written yet. Run `revu` and press w first.");
         };
@@ -388,6 +446,20 @@ fn run() -> Result<i32> {
         Some(Cmd::Feedback { json, .. }) => cli::feedback(&root, *json),
         Some(Cmd::History { json }) => cli::history(&root, *json),
         Some(Cmd::Undo { list, force, json }) => cli::undo(&root, *list, *force, *json),
+        Some(Cmd::Commit { edit, dry_run }) => housekeeping::commit(&root, *edit, *dry_run),
+        Some(Cmd::Export { pr, dry_run }) => {
+            println!("{}", housekeeping::export_github(&root, *pr, *dry_run)?);
+            Ok(0)
+        }
+        Some(Cmd::Clean { keep, days, dry_run }) => {
+            let c = housekeeping::clean(&root, *keep, *days, *dry_run)?;
+            let verb = if *dry_run { "would delete" } else { "deleted" };
+            for p in &c.removed {
+                println!("  {}", p.strip_prefix(&root).unwrap_or(p).display());
+            }
+            println!("revu: {verb} {} item(s), {} KB.", c.removed.len(), c.bytes / 1024);
+            Ok(0)
+        }
         Some(Cmd::Reply { item, text, id, json }) => cli::reply(&root, *item, &text.join(" "), id.as_deref(), *json),
         Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref(), &conflicts),
         Some(Cmd::Guide) => unreachable!(),
@@ -550,6 +622,9 @@ fn tui(
             }
             if !out.failed.is_empty() {
                 eprintln!("  the decisions on those files are kept as a draft: run revu to review them again.");
+            }
+            if out.staged > 0 || (branch && out.reverted > 0) {
+                println!("  commit it with a message from this review: revu commit");
             }
             println!("\nNext: in Claude Code run /revu:feedback; with any other agent, ask it to run `revu feedback`.");
             Ok(if out.errors.is_empty() { 0 } else { 1 })

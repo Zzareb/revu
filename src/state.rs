@@ -50,9 +50,35 @@ pub struct ReviewState {
     /// changes, comments), in order: item `n` is `items[n - 1]`.
     #[serde(default)]
     pub items: Vec<String>,
+    /// The overall note and the line comments, kept apart from the markdown
+    /// for `revu export`.
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub comments: Vec<LineComment>,
     /// The agent's answers, by item number (`revu reply <n> <text>`).
     #[serde(default)]
     pub replies: std::collections::BTreeMap<usize, String>,
+}
+
+/// A comment on lines of a file, as a code host wants it: the side of the
+/// diff (`LEFT` old, `RIGHT` new) and line numbers on that side.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineComment {
+    pub path: String,
+    pub side: String,
+    pub line: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    pub body: String,
+}
+
+/// What a written review says, besides its markdown.
+#[derive(Clone, Debug, Default)]
+pub struct Details {
+    pub items: Vec<String>,
+    pub note: String,
+    pub comments: Vec<LineComment>,
 }
 
 impl ReviewState {
@@ -240,7 +266,7 @@ pub fn record(
     counts: (usize, usize, usize),
     base: Option<&str>,
     files: Vec<Stamp>,
-    items: Vec<String>,
+    details: Details,
 ) -> Result<ReviewState> {
     let d = ensure_dir(root)?;
     fs::create_dir_all(d.join("history"))?;
@@ -267,7 +293,9 @@ pub fn record(
         base: base.map(str::to_string),
         files,
         read: false,
-        items,
+        items: details.items,
+        note: details.note,
+        comments: details.comments,
         replies: Default::default(),
     };
     pin_snapshot(root, &st.id, &st.fingerprint);
@@ -389,6 +417,8 @@ pub fn history(root: &Path) -> Result<Vec<(ReviewState, Standing)>> {
                     files: Vec::new(),
                     read: false,
                     items: Vec::new(),
+                    note: String::new(),
+                    comments: Vec::new(),
                     replies: Default::default(),
                 },
             },
