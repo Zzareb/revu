@@ -267,6 +267,13 @@ enum Cmd {
         #[arg(long, value_name = "BRANCH")]
         into: Option<String>,
     },
+    /// Serve revu's agent commands as MCP tools on stdin/stdout
+    ///
+    /// For agents that speak the Model Context Protocol: status, list_hunks,
+    /// show_hunks, accept, reject, annotate, feedback, reply and done, run in the
+    /// directory the server starts in.
+    #[command(after_long_help = "Claude Code:\n  claude mcp add revu -- revu mcp")]
+    Mcp,
     /// Exit 1 if staged changes were not accepted in revu (for a pre-commit hook)
     ///
     /// Each file revu stages on an accept is remembered as it was staged. A staged
@@ -422,6 +429,7 @@ impl Cmd {
             Cmd::Annotate { .. } => "annotate",
             Cmd::Check { .. } => "check",
             Cmd::Pr { .. } => "pr",
+            Cmd::Mcp => "mcp",
             Cmd::Undo { .. } => "undo",
             Cmd::Commit { .. } => "commit",
             Cmd::Export { .. } => "export",
@@ -481,6 +489,10 @@ fn run() -> Result<i32> {
     }
     if cli.tui.list_themes {
         Highlighter::theme_names().iter().for_each(|n| println!("{n}"));
+        return Ok(0);
+    }
+    if let Some(Cmd::Mcp) = cli.cmd {
+        revu::mcp::serve()?;
         return Ok(0);
     }
     if let Some(Cmd::Guide) = cli.cmd {
@@ -593,7 +605,7 @@ fn run() -> Result<i32> {
         Some(Cmd::Annotate { id, text, json }) => cli::annotate(&root, &load()?, id, &text.join(" "), *json),
         Some(Cmd::Reply { item, text, id, json }) => cli::reply(&root, *item, &text.join(" "), id.as_deref(), *json),
         Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref(), &conflicts),
-        Some(Cmd::Guide) => unreachable!(),
+        Some(Cmd::Guide | Cmd::Mcp) => unreachable!(),
     }
 }
 

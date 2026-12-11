@@ -11,6 +11,8 @@
 - `+` / `-` show 5 more / fewer lines of the file around the current hunk (display only).
 - The file list is a tree when files are in several directories; there, `A` / `R` / `U` decide every file of the
   current file's directory.
+- `revu mcp`: an MCP server (stdin/stdout) exposing status, list_hunks, show_hunks, accept, reject, annotate,
+  feedback, reply and done as tools.
 - `revu pr <n>`: fetches a GitHub pull request with git, switches to a local `pr-<n>` branch and reviews it against its
   base; `revu export --pr <n>` then posts the review.
 - `revu check`: exits 1 when staged changes were not accepted in revu, for a pre-commit hook.
