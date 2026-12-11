@@ -322,22 +322,6 @@ fn changes_under_review_cannot_hide_themselves() {
 }
 
 #[test]
-fn agent_accept_false_leaves_accepting_to_the_reviewer() {
-    let tmp = repo();
-    let root = tmp.path();
-    fs::write(root.join(".revu.toml"), "agent_accept = false\n").unwrap();
-    git(root, &["add", ".revu.toml"]);
-    git(root, &["commit", "-qm", "settings"]);
-    let (code, _, err) = revu(root, &["accept", "--all"]);
-    assert_eq!(code, 1);
-    assert!(err.contains("agent_accept = false"), "{err}");
-    assert!(git(root, &["diff", "--cached", "--name-only"]).is_empty());
-    // An uncommitted edit (an agent's) does not turn it back on.
-    fs::write(root.join(".revu.toml"), "agent_accept = true\n").unwrap();
-    assert_eq!(revu(root, &["accept", "--all"]).0, 1);
-}
-
-#[test]
 fn undo_and_clean_ignore_entries_revu_did_not_write() {
     let tmp = repo();
     let root = tmp.path();

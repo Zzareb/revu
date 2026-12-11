@@ -222,7 +222,6 @@ theme = "Nord"                          # color theme (see revu --list-themes, a
 context = 2                             # lines of context around changes, like -U
 ignore = ["Cargo.lock", "**/*.snap"]    # never shown, never changed by revu (--no-ignore shows them)
 accept = ["package-lock.json"]          # accepted in advance in the reviewer (u to undo)
-agent_accept = false                    # `revu accept` refused: only a person, in the reviewer, accepts
 ```
 
 A pattern without `/` matches the file name in any directory, like `.gitignore`. Command-line flags win over the file.

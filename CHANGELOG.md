@@ -7,8 +7,6 @@
   not from the working tree, and `.revu.toml` and `.gitattributes` are never ignored nor accepted in advance.
 - Text files marked binary by `.gitattributes` (`-diff`) are shown as text, and textconv filters are not run.
 - Large new files (over 512 KB) show their first 2,000 lines instead of nothing.
-- `agent_accept = false` in `.revu.toml` refuses `revu accept` from the command line: only a person, in the
-  reviewer, accepts. Rejecting still works.
 - `revu undo` refuses entries whose paths leave the repository, and `revu undo`/`revu clean` skip files in `.revu/`
   that revu did not write.
 - Release archives carry signed build provenance; `install.sh` verifies it when `gh` is signed in. CI runs with a

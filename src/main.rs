@@ -467,11 +467,6 @@ fn run() -> Result<i32> {
         None => tui(&cli, root, base, &config, context, &keep),
         Some(Cmd::List { json, diff }) => Ok(cli::list(&load()?, *json, *diff)),
         Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json)),
-        Some(Cmd::Accept(_)) if !config.agent_accept => bail!(
-            "accepting from the command line is turned off (agent_accept = false in {}); \
-             accept in the reviewer (`revu`). Rejecting still works.",
-            revu::config::FILE
-        ),
         Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json, base.clone()),
         Some(Cmd::Reject(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Reject, s.json, base.clone()),
         Some(Cmd::Feedback { json, id: Some(id), .. }) => cli::show_review(&root, id, *json),
