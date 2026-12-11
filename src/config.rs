@@ -10,6 +10,8 @@
 //! context = 3                    # lines of context around changes (-U)
 //! ignore = ["Cargo.lock", "**/*.snap"]   # never shown, never changed by revu
 //! accept = ["package-lock.json"] # accepted in advance in the reviewer
+//! mouse = false                 # no clicks or wheel: keeps the terminal's text selection
+//! snippets = ["nit: ", "needs a test"]  # Tab in an empty comment inserts the next one
 //! icons = "ascii"                # plain ASCII marks, for fonts without ✓ ✗ ◐
 //!
 //! [colors]                       # override the theme's interface colors
@@ -30,6 +32,9 @@ pub const FILE: &str = ".revu.toml";
 struct Raw {
     theme: Option<String>,
     context: Option<u32>,
+    mouse: Option<bool>,
+    #[serde(default)]
+    snippets: Vec<String>,
     #[serde(default)]
     ignore: Vec<String>,
     #[serde(default)]
@@ -119,6 +124,10 @@ impl RawColors {
 pub struct Config {
     pub theme: Option<String>,
     pub context: Option<u32>,
+    /// Clicks and the wheel in the reviewer (on by default; off keeps the terminal's own selection).
+    pub mouse: bool,
+    /// Comment snippets, inserted with Tab in an empty comment.
+    pub snippets: Vec<String>,
     pub icons: Icons,
     pub colors: Colors,
     /// Something the person should know about the settings in use.
@@ -213,6 +222,8 @@ impl Config {
         Ok(Config {
             theme: repo.theme.or(user.theme),
             context: repo.context.or(user.context),
+            mouse: repo.mouse.or(user.mouse).unwrap_or(true),
+            snippets: user.snippets.into_iter().chain(repo.snippets).collect(),
             icons: repo.icons.or(user.icons).unwrap_or_default(),
             colors: repo.colors.merge(user.colors)?,
             notice,
