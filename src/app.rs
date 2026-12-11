@@ -50,6 +50,75 @@ pub enum Exit {
     Edit(String, u32),
 }
 
+/// The reviewer's keys, by section, as the help (F1 / ?) shows them. An empty key continues the line above.
+pub const HELP: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Move",
+        &[
+            ("j k  ↓ ↑", "line"),
+            ("ctrl-d ctrl-u", "half page down / up"),
+            ("g G", "top / bottom of the file"),
+            ("n N", "next / previous hunk"),
+            ("J K  → ←", "next / previous file"),
+            ("Tab", "focus the file list (j k pick a file,"),
+            ("", "Enter back to the diff)"),
+            ("mouse", "click a file or line, wheel scrolls"),
+        ],
+    ),
+    (
+        "Decide",
+        &[
+            ("a r", "accept / reject hunk, go to next pending"),
+            ("u", "reset hunk to pending"),
+            ("A R", "accept / reject the whole file"),
+            ("", "(file list: a r whole file, A R U its"),
+            ("", "whole directory)"),
+            ("v", "select lines; then a r u decide only"),
+            ("", "them and c comments on all of them"),
+            ("Esc", "cancel the selection"),
+        ],
+    ),
+    (
+        "Comment",
+        &[
+            ("c", "comment on the line (@@ line: the hunk)"),
+            ("x", "delete the comment on the line"),
+            ("C", "overall note for the agent"),
+            ("Tab", "in an empty comment: next snippet"),
+            ("typing", "← → Home End, ctrl-w ctrl-u ctrl-k,"),
+            ("", "Enter saves, Esc cancels"),
+        ],
+    ),
+    (
+        "View",
+        &[
+            ("+ -", "more / less of the file around the hunk"),
+            ("s", "side by side / unified"),
+            ("/", "search lines (Enter: next match);"),
+            ("", "in the file list: filter files"),
+            ("h", "hide / show decided files"),
+            ("t", "cycle color theme"),
+            ("i", "the agent's replies to the last review"),
+        ],
+    ),
+    (
+        "Files",
+        &[
+            ("e", "open this line in $EDITOR, then reload"),
+            ("L", "reload from disk, keeping decisions"),
+            ("w", "write: stage accepted, revert rejected,"),
+            ("", "save .revu/feedback.md"),
+            ("q", "quit (the draft is kept)"),
+            ("F1 ?", "this help"),
+        ],
+    ),
+];
+
+/// Rows of the help in one column: a title and a blank line per section, plus its keys.
+pub fn help_rows() -> usize {
+    HELP.iter().map(|(_, keys)| keys.len() + 2).sum()
+}
+
 pub struct App {
     pub root: PathBuf,
     pub review: Review,
@@ -98,6 +167,8 @@ pub struct App {
     pending_range: Option<usize>,
     /// The agent's answers to the last review: its id, then each item and its answer.
     pub replies: Option<(String, Vec<Reply>)>,
+    /// First line shown in the key help (F1 / ?), which scrolls on small terminals.
+    pub help_scroll: usize,
     cache: HashMap<usize, Rc<Vec<Vec<Spans>>>>,
 }
 
@@ -239,6 +310,7 @@ impl App {
             anchor: None,
             pending_range: None,
             replies: None,
+            help_scroll: 0,
             cache: HashMap::new(),
         }
     }
@@ -547,7 +619,8 @@ impl App {
                     self.review.note = text.trim().to_string();
                 }
             }
-            Mode::Help | Mode::Replies => self.mode = Mode::Normal,
+            Mode::Help => self.help_key(key, ctrl),
+            Mode::Replies => self.mode = Mode::Normal,
             Mode::Search => {
                 if let Some(text) = self.edit_input(key, ctrl) {
                     let t = if text.trim().is_empty() { self.search.clone() } else { text.trim().to_string() };
@@ -740,10 +813,36 @@ impl App {
             KeyCode::Char('C') => {
                 self.start_input(self.review.note.clone(), Mode::Note);
             }
-            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('?') | KeyCode::F(1) => self.open_help(),
             _ => {}
         }
         None
+    }
+
+    fn open_help(&mut self) {
+        self.help_scroll = 0;
+        self.mode = Mode::Help;
+    }
+
+    /// In the key help: j k / arrows, ctrl-d ctrl-u / PgDn PgUp, g G scroll; any other key closes it.
+    fn help_key(&mut self, key: KeyEvent, ctrl: bool) {
+        let max = help_rows();
+        let s = self.help_scroll;
+        self.help_scroll = match key.code {
+            KeyCode::Char('j') | KeyCode::Down => s + 1,
+            KeyCode::Char('k') | KeyCode::Up => s.saturating_sub(1),
+            KeyCode::Char('d') if ctrl => s + 10,
+            KeyCode::Char('u') if ctrl => s.saturating_sub(10),
+            KeyCode::PageDown | KeyCode::Char(' ') => s + 10,
+            KeyCode::PageUp => s.saturating_sub(10),
+            KeyCode::Char('g') | KeyCode::Home => 0,
+            KeyCode::Char('G') | KeyCode::End => max,
+            _ => {
+                self.mode = Mode::Normal;
+                0
+            }
+        }
+        .min(max);
     }
 
     fn quit_or_confirm(&mut self) -> Option<Exit> {
@@ -843,7 +942,7 @@ impl App {
             }
             KeyCode::Char('t') => self.cycle_theme(),
             KeyCode::Char('w') => self.mode = Mode::ConfirmWrite,
-            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('?') | KeyCode::F(1) => self.open_help(),
             KeyCode::Char('L') => return Some(Exit::Reload),
             KeyCode::Char(c @ ('+' | '=' | '-')) => {
                 let key = (self.file, self.current_hunk());
