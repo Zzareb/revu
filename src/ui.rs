@@ -1,0 +1,410 @@
+//! Rendering.
+
+use crate::app::{App, Mode, Row};
+use crate::diff::{DiffLine, FileKind, Hunk, LineKind};
+use crate::highlight::{rgb, Spans};
+use crate::review::{Decision, FileStatus};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph};
+use ratatui::Frame;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+#[derive(Clone, Copy)]
+struct Palette {
+    bg: Color,
+    fg: Color,
+    dim: Color,
+    accent: Color,
+    add_bg: Color,
+    del_bg: Color,
+    add_fg: Color,
+    del_fg: Color,
+    cursor_bg: Color,
+    warn: Color,
+}
+
+fn channels(c: Color) -> (f32, f32, f32) {
+    match c {
+        Color::Rgb(r, g, b) => (r as f32, g as f32, b as f32),
+        _ => (30.0, 30.0, 30.0),
+    }
+}
+
+/// Blend `a` towards `b` by `t` (0..1).
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    let (ar, ag, ab) = channels(a);
+    let (br, bg, bb) = channels(b);
+    let m = |x: f32, y: f32| (x + (y - x) * t).round() as u8;
+    Color::Rgb(m(ar, br), m(ag, bg), m(ab, bb))
+}
+
+fn palette(app: &App) -> Palette {
+    let s = &app.hl.theme().settings;
+    let bg = s.background.map(rgb).unwrap_or(Color::Rgb(30, 32, 38));
+    let fg = s.foreground.map(rgb).unwrap_or(Color::Rgb(220, 220, 220));
+    let (r, g, b) = channels(bg);
+    let light = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0 > 0.5;
+    let (add, del, accent, warn) = if light {
+        (Color::Rgb(26, 127, 55), Color::Rgb(207, 34, 46), Color::Rgb(9, 105, 218), Color::Rgb(154, 103, 0))
+    } else {
+        (Color::Rgb(87, 200, 120), Color::Rgb(240, 98, 98), Color::Rgb(97, 175, 239), Color::Rgb(229, 192, 123))
+    };
+    Palette {
+        bg,
+        fg,
+        dim: mix(fg, bg, 0.5),
+        accent,
+        add_bg: mix(bg, add, 0.16),
+        del_bg: mix(bg, del, 0.16),
+        add_fg: add,
+        del_fg: del,
+        cursor_bg: mix(bg, accent, 0.28),
+        warn,
+    }
+}
+
+/// Cut `s` to at most `max` display columns.
+fn fit(s: &str, max: usize) -> (String, usize) {
+    let mut out = String::new();
+    let mut w = 0;
+    for c in s.chars() {
+        let cw = c.width().unwrap_or(0);
+        if w + cw > max {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    (out, w)
+}
+
+/// Keep the end of a path, which is the informative part.
+fn fit_left(s: &str, max: usize) -> String {
+    if s.width() <= max {
+        return s.to_string();
+    }
+    let rev: String = s.chars().rev().collect();
+    let (tail, _) = fit(&rev, max.saturating_sub(1));
+    format!("…{}", tail.chars().rev().collect::<String>())
+}
+
+fn pad(spans: &mut Vec<Span<'static>>, used: usize, width: usize, bg: Color) {
+    if used < width {
+        spans.push(Span::styled(" ".repeat(width - used), Style::new().bg(bg)));
+    }
+}
+
+pub fn render(f: &mut Frame, app: &mut App) {
+    let pal = palette(app);
+    let area = f.area();
+    f.render_widget(Block::new().style(Style::new().bg(pal.bg).fg(pal.fg)), area);
+    let [top, main, bottom] = Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1)]).areas(area);
+    let list_w = (area.width / 4).clamp(22, 42);
+    let [left, right] = Layout::horizontal([Constraint::Length(list_w), Constraint::Min(20)]).areas(main);
+
+    top_bar(f, app, pal, top);
+    file_list(f, app, pal, left);
+    diff_view(f, app, pal, right);
+    bottom_bar(f, app, pal, bottom);
+    if app.mode == Mode::Help {
+        help(f, pal, area);
+    }
+}
+
+fn top_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
+    let (a, r, p) = app.review.counts();
+    let total = a + r + p;
+    let repo = app.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut spans = vec![
+        Span::styled(" revu ", Style::new().fg(pal.bg).bg(pal.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(format!(" {repo} "), Style::new().fg(pal.fg).add_modifier(Modifier::BOLD)),
+    ];
+    if !app.can_apply {
+        spans.push(Span::styled(" review-only ", Style::new().fg(pal.bg).bg(pal.warn)));
+        spans.push(Span::raw(" "));
+    }
+    spans.extend([
+        Span::styled(format!(" ✓ {a} "), Style::new().fg(pal.add_fg)),
+        Span::styled(format!(" ✗ {r} "), Style::new().fg(pal.del_fg)),
+        Span::styled(format!(" ○ {p} "), Style::new().fg(pal.dim)),
+        Span::styled(format!("  {}/{} reviewed", a + r, total), Style::new().fg(pal.dim)),
+    ]);
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    let theme = Span::styled(format!("{}  ? help ", app.hl.name()), Style::new().fg(pal.dim));
+    f.render_widget(Paragraph::new(Line::from(theme)).right_aligned(), area);
+}
+
+fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
+    let inner_w = area.width.saturating_sub(2) as usize;
+    let items: Vec<ListItem> = app
+        .review
+        .files
+        .iter()
+        .enumerate()
+        .map(|(i, file)| {
+            let (icon, color) = match app.review.file_status(i) {
+                FileStatus::Accepted => ("✓", pal.add_fg),
+                FileStatus::Rejected => ("✗", pal.del_fg),
+                FileStatus::Mixed => ("◐", pal.warn),
+                FileStatus::Pending => ("○", pal.dim),
+            };
+            let counts = if file.kind == FileKind::Binary || file.hunks[0].synthetic {
+                format!(" {}", file.kind.label())
+            } else {
+                format!(" +{} -{}", file.adds, file.dels)
+            };
+            let avail = inner_w.saturating_sub(2 + counts.width());
+            let name = fit_left(&file.path, avail);
+            let gap = " ".repeat(avail.saturating_sub(name.width()));
+            let new_marker = if file.kind == FileKind::Untracked { pal.add_fg } else { pal.fg };
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{icon} "), Style::new().fg(color)),
+                Span::styled(name, Style::new().fg(new_marker)),
+                Span::raw(gap),
+                Span::styled(counts, Style::new().fg(pal.dim)),
+            ]))
+        })
+        .collect();
+    let block = Block::bordered()
+        .title(format!(" Files ({}) ", app.review.files.len()))
+        .border_style(Style::new().fg(pal.dim));
+    let list = List::new(items).block(block).highlight_style(Style::new().bg(pal.cursor_bg).add_modifier(Modifier::BOLD));
+    let mut state = ListState::default().with_selected(Some(app.file));
+    f.render_stateful_widget(list, area, &mut state);
+}
+
+fn badge(pal: Palette, d: Decision) -> Span<'static> {
+    match d {
+        Decision::Pending => Span::styled(" ○ PENDING ", Style::new().fg(pal.bg).bg(pal.dim)),
+        Decision::Accept => Span::styled(" ✓ ACCEPTED ", Style::new().fg(pal.bg).bg(pal.add_fg).add_modifier(Modifier::BOLD)),
+        Decision::Reject => Span::styled(" ✗ REJECTED ", Style::new().fg(pal.bg).bg(pal.del_fg).add_modifier(Modifier::BOLD)),
+    }
+}
+
+fn header_line(pal: Palette, h: &Hunk, idx: usize, total: usize, d: Decision, cursor: bool, width: usize) -> Line<'static> {
+    let bg = if cursor { pal.cursor_bg } else { mix(pal.bg, pal.accent, 0.08) };
+    let b = badge(pal, d);
+    let mut used = b.content.width();
+    let mut spans = vec![b];
+    let count = format!(" {}/{} ", idx + 1, total);
+    used += count.width();
+    spans.push(Span::styled(count, Style::new().fg(pal.dim).bg(bg)));
+    let color = if h.synthetic { pal.warn } else { pal.accent };
+    let (text, w) = fit(&h.header, width.saturating_sub(used));
+    used += w;
+    spans.push(Span::styled(text, Style::new().fg(color).bg(bg)));
+    pad(&mut spans, used, width, bg);
+    Line::from(spans)
+}
+
+fn code_line(pal: Palette, dl: &DiffLine, spans: &Spans, d: Decision, cursor: bool, width: usize) -> Line<'static> {
+    let (marker, base_bg, mfg) = match dl.kind {
+        LineKind::Add => ("+", pal.add_bg, pal.add_fg),
+        LineKind::Del => ("-", pal.del_bg, pal.del_fg),
+        LineKind::Context => (" ", pal.bg, pal.dim),
+        LineKind::NoNewline => ("\\", pal.bg, pal.dim),
+    };
+    let bg = if cursor { mix(base_bg, pal.cursor_bg, 0.7) } else { base_bg };
+    let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+    let gutter = format!("{:>5} {:>5} ", num(dl.old_no), num(dl.new_no));
+    let gstyle = if cursor {
+        Style::new().fg(pal.bg).bg(pal.accent).add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().fg(pal.dim).bg(pal.bg)
+    };
+    let mut used = gutter.width() + 2;
+    let mut out = vec![
+        Span::styled(gutter, gstyle),
+        Span::styled(format!("{marker} "), Style::new().fg(mfg).bg(bg).add_modifier(Modifier::BOLD)),
+    ];
+    for (color, text) in spans {
+        if used >= width {
+            break;
+        }
+        // Rejected changes fade out so the remaining diff stands out.
+        let fg = if d == Decision::Reject { mix(*color, bg, 0.55) } else { *color };
+        let (t, w) = fit(text, width - used);
+        used += w;
+        let mut st = Style::new().fg(fg).bg(bg);
+        if dl.kind == LineKind::NoNewline {
+            st = st.fg(pal.dim).add_modifier(Modifier::ITALIC);
+        }
+        out.push(Span::styled(t, st));
+    }
+    pad(&mut out, used, width, bg);
+    Line::from(out)
+}
+
+fn comment_line(pal: Palette, text: &str, width: usize) -> Line<'static> {
+    let prefix = "            ✎ ";
+    let (t, _) = fit(text, width.saturating_sub(prefix.width()));
+    Line::from(vec![
+        Span::styled(prefix, Style::new().fg(pal.warn)),
+        Span::styled(t, Style::new().fg(pal.warn).add_modifier(Modifier::ITALIC)),
+    ])
+}
+
+fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
+    let fi = app.file;
+    let rows = app.rows(fi);
+    app.cursor = app.cursor.min(rows.len() - 1);
+    app.spans(fi);
+
+    let file = &app.review.files[fi];
+    let title = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(file.path.clone(), Style::new().fg(pal.fg).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  {} ", file.kind.label()), Style::new().fg(pal.dim)),
+    ]);
+    let block = Block::bordered().title(title).border_style(Style::new().fg(pal.dim));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let width = inner.width as usize;
+    let height = (inner.height as usize).max(1);
+
+    let spans = app.spans(fi).clone();
+    let file = &app.review.files[fi];
+    let total = file.hunks.len();
+    let mut lines: Vec<Line> = Vec::new();
+    let (mut cur_start, mut cur_end) = (0, 0);
+    for (ri, row) in rows.iter().enumerate() {
+        let is_cursor = ri == app.cursor;
+        let (h, li) = match *row {
+            Row::Header(h) => (h, None),
+            Row::Line(h, l) => (h, Some(l)),
+        };
+        let d = app.review.decisions[fi][h];
+        if li.is_none() && h > 0 {
+            lines.push(Line::default());
+        }
+        if is_cursor {
+            cur_start = lines.len();
+        }
+        lines.push(match li {
+            None => header_line(pal, &file.hunks[h], h, total, d, is_cursor, width),
+            Some(l) => code_line(pal, &file.hunks[h].lines[l], &spans[h][l], d, is_cursor, width),
+        });
+        if let Some(c) = app.review.comments.get(&(fi, h, li)) {
+            lines.push(comment_line(pal, c, width));
+        }
+        if is_cursor {
+            cur_end = lines.len() - 1;
+        }
+    }
+
+    // Keep the cursor (and its comment) on screen, with a little context.
+    let margin = 2.min(height / 4);
+    if cur_start < app.scroll + margin {
+        app.scroll = cur_start.saturating_sub(margin);
+    }
+    if cur_end + margin >= app.scroll + height {
+        app.scroll = (cur_end + margin + 1).saturating_sub(height);
+    }
+    app.scroll = app.scroll.min(lines.len().saturating_sub(height.min(lines.len())));
+    app.view_height = height;
+
+    let end = (app.scroll + height).min(lines.len());
+    let visible = lines[app.scroll..end].to_vec();
+    f.render_widget(Paragraph::new(visible), inner);
+}
+
+fn key_hints(pal: Palette, keys: &[(&str, &str)]) -> Vec<Span<'static>> {
+    let mut v = vec![Span::raw(" ")];
+    for (k, desc) in keys {
+        v.push(Span::styled(k.to_string(), Style::new().fg(pal.accent).add_modifier(Modifier::BOLD)));
+        v.push(Span::styled(format!(" {desc}  "), Style::new().fg(pal.dim)));
+    }
+    v
+}
+
+fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
+    let line = match &app.mode {
+        Mode::Normal => match &app.message {
+            Some(m) => Line::from(Span::styled(format!(" {m}"), Style::new().fg(pal.warn))),
+            None => Line::from(key_hints(
+                pal,
+                &[
+                    ("a", "accept"),
+                    ("r", "reject"),
+                    ("u", "undo"),
+                    ("c", "comment"),
+                    ("n/N", "hunk"),
+                    ("]/[", "file"),
+                    ("t", "theme"),
+                    ("w", "write"),
+                    ("q", "quit"),
+                ],
+            )),
+        },
+        Mode::Comment(_) | Mode::Note => {
+            let target = match &app.mode {
+                Mode::Comment(k) => app.comment_target_label(*k),
+                _ => "overall note".to_string(),
+            };
+            let hint = "  Enter save · Esc cancel";
+            let prefix = format!(" ✎ {target} › ");
+            let room = (area.width as usize).saturating_sub(prefix.width() + hint.width() + 1);
+            // Show the end of long input so the caret stays visible.
+            let shown = fit_left(&app.input, room);
+            Line::from(vec![
+                Span::styled(prefix, Style::new().fg(pal.warn).add_modifier(Modifier::BOLD)),
+                Span::styled(shown, Style::new().fg(pal.fg)),
+                Span::styled("█", Style::new().fg(pal.accent)),
+                Span::styled(hint, Style::new().fg(pal.dim)),
+            ])
+        }
+        Mode::ConfirmWrite => Line::from(vec![
+            Span::styled(format!(" {} ", app.write_summary()), Style::new().fg(pal.fg).add_modifier(Modifier::BOLD)),
+            Span::styled("[y/N]", Style::new().fg(pal.accent)),
+        ]),
+        Mode::ConfirmQuit => Line::from(vec![
+            Span::styled(" Quit without writing? Your review will be lost. ", Style::new().fg(pal.del_fg).add_modifier(Modifier::BOLD)),
+            Span::styled("[y/N]", Style::new().fg(pal.accent)),
+        ]),
+        Mode::Help => Line::from(Span::styled(" press any key to close help", Style::new().fg(pal.dim))),
+    };
+    f.render_widget(Paragraph::new(line).style(Style::new().bg(mix(pal.bg, pal.fg, 0.06))), area);
+}
+
+fn help(f: &mut Frame, pal: Palette, area: Rect) {
+    let keys: &[(&str, &str)] = &[
+        ("j k  ↓ ↑", "move line"),
+        ("ctrl-d ctrl-u", "half page down / up"),
+        ("g G", "top / bottom of file"),
+        ("n N", "next / previous hunk"),
+        ("] [  tab", "next / previous file"),
+        ("", ""),
+        ("a", "accept hunk, jump to next pending"),
+        ("r", "reject hunk, jump to next pending"),
+        ("u", "reset hunk to pending"),
+        ("A R", "accept / reject whole file"),
+        ("", ""),
+        ("c", "comment on line (on @@ line: whole hunk)"),
+        ("x", "delete comment on line"),
+        ("C", "overall note for the agent"),
+        ("", ""),
+        ("t", "cycle color theme"),
+        ("w", "write: stage accepted, revert rejected,"),
+        ("", "     save .revu/feedback.md"),
+        ("q", "quit without writing"),
+    ];
+    let w = 62.min(area.width.saturating_sub(4));
+    let h = (keys.len() as u16 + 4).min(area.height.saturating_sub(2));
+    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height.saturating_sub(h)) / 2, w, h);
+    let lines: Vec<Line> = std::iter::once(Line::default())
+        .chain(keys.iter().map(|(k, d)| {
+            Line::from(vec![
+                Span::styled(format!("  {k:<15}"), Style::new().fg(pal.accent).add_modifier(Modifier::BOLD)),
+                Span::styled(d.to_string(), Style::new().fg(pal.fg)),
+            ])
+        }))
+        .collect();
+    let block = Block::bordered()
+        .title(" revu keys ")
+        .border_style(Style::new().fg(pal.accent))
+        .style(Style::new().bg(mix(pal.bg, pal.fg, 0.05)));
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}

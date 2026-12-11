@@ -1,0 +1,14 @@
+{
+  "name": "revu",
+  "description": "revu: review AI-generated changes hunk by hunk and send the feedback back to Claude.",
+  "owner": {
+    "name": "revu"
+  },
+  "plugins": [
+    {
+      "name": "revu",
+      "source": "./plugin",
+      "description": "Close the loop with the revu TUI: Claude acts on the hunks you rejected and the comments you left."
+    }
+  ]
+}
