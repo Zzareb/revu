@@ -238,24 +238,18 @@ pub fn decide(
         review.decide(f, h, d);
     }
     // Whole-file changes expand to every hunk of the file; report what actually happens.
-    let affected: Vec<String> = review
+    let affected: Vec<(usize, usize)> = review
         .decisions
         .iter()
         .enumerate()
         .flat_map(|(f, ds)| ds.iter().enumerate().filter(|(_, x)| **x == d).map(move |(h, _)| (f, h)))
-        .map(|(f, h)| ids[f][h].clone())
-        .collect();
+        .collect::<Vec<_>>();
     let out = apply::apply(root, &review)?;
     // Report only what was applied: a file whose patch failed is left as it was.
-    let (affected, failed): (Vec<(String, String)>, Vec<(String, String)>) = affected
-        .into_iter()
-        .map(|id| {
-            let fi = ids.iter().position(|f| f.contains(&id)).expect("id from this diff");
-            (id, review.files[fi].path.clone())
-        })
-        .partition(|(_, path)| !out.failed.contains(path));
-    let affected: Vec<String> = affected.into_iter().map(|(id, _)| id).collect();
-    let failed: Vec<String> = failed.into_iter().map(|(id, _)| id).collect();
+    let (done, not_done): (Vec<_>, Vec<_>) =
+        affected.into_iter().partition(|&(f, _)| !out.failed.contains(&review.files[f].path));
+    let affected: Vec<String> = done.into_iter().map(|(f, h)| ids[f][h].clone()).collect();
+    let failed: Vec<String> = not_done.into_iter().map(|(f, h)| ids[f][h].clone()).collect();
     let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
     let action = if d == Decision::Accept { "accept" } else { "reject" };
     let branch = review.base.is_some();
