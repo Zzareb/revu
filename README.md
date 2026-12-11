@@ -440,3 +440,7 @@ review lifecycle.
 
 Rust, [ratatui](https://ratatui.rs), syntax highlighting by [syntect](https://github.com/trishume/syntect) with bat's
 syntax and theme bundle ([two-face](https://github.com/CosmicHorrorDev/two-face)).
+
+## License
+
+[MIT](LICENSE)
