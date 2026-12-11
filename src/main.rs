@@ -212,6 +212,9 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
                 println!("  original diff saved: {}", rel(b));
             }
             println!("  feedback: {}", rel(&out.feedback));
+            for p in &out.unstaged {
+                eprintln!("  warning: {}", apply::unstaged_note(p));
+            }
             for e in &out.errors {
                 eprintln!("  error: {e}");
             }

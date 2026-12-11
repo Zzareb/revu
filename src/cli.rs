@@ -210,7 +210,6 @@ fn selection_error(e: &str, json_out: bool) -> i32 {
     EXIT_SELECTION
 }
 
-/// Accept (stage) or reject (revert) the selected hunks right away.
 /// Accept (stage) or reject (revert) the selected hunks right away. With a
 /// base branch, accept only approves and reject stages a revert.
 pub fn decide(
@@ -252,6 +251,7 @@ pub fn decide(
             "reverted": out.reverted,
             "backup": out.backup.as_deref().map(rel),
             "errors": out.errors,
+            "unstaged": out.unstaged,
         }));
     } else {
         if d == Decision::Accept && branch {
@@ -265,6 +265,9 @@ pub fn decide(
         }
         if let Some(b) = &out.backup {
             println!("original diff saved: {}", rel(b));
+        }
+        for p in &out.unstaged {
+            eprintln!("revu: warning: {}", apply::unstaged_note(p));
         }
         for e in &out.errors {
             eprintln!("revu: error: {e}");

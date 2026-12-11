@@ -52,7 +52,10 @@ Add `--base <ref>` to any command to work on the whole branch since it split
 from `<ref>` (commits, staged and unstaged changes, new files), for example
 `revu list --base main`. With `--base`, `accept` changes nothing (it only
 approves) and `reject` reverts the hunk in the working tree and the index, so
-the revert is staged as a new change to commit.
+the revert is staged as a new change to commit. If the same lines also have
+uncommitted edits, the revert stays in the working tree only: revu prints a
+warning (and lists the file under `unstaged` in `--json`), so stage it with
+`git add -p` before committing.
 
 ### Check state
 
