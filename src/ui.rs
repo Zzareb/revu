@@ -783,6 +783,9 @@ fn replies(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
+/// Shown at the end of the key help; the same line as in LICENSE (a test keeps them equal).
+pub const COPYRIGHT: &str = "Copyright (c) 2026 Zzareb and revu contributors";
+
 /// The key help (F1 / ?): sections in two columns when the terminal is wide enough, else one column that scrolls.
 fn help(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
     const KEY_W: usize = 15;
@@ -803,8 +806,8 @@ fn help(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
     };
     let all: Vec<Vec<Vec<Span>>> = HELP.iter().map(|(t, k)| section(t, k)).collect();
     let one: usize = all.iter().map(Vec::len).sum();
-    let two_cols = area.width as usize >= 2 * COL_W + 6 && (area.height as usize) < one + 3;
-    let rows: Vec<Line> = if two_cols {
+    let two_cols = area.width as usize >= 2 * COL_W + 6 && (area.height as usize) < one + 5;
+    let mut rows: Vec<Line> = if two_cols {
         // Fill the left column with whole sections up to about half, the rest goes right.
         let mut split = 0;
         let mut left_n = 0;
@@ -826,6 +829,9 @@ fn help(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
     } else {
         all.concat().into_iter().map(Line::from).collect()
     };
+    let dim = Style::new().fg(pal.dim);
+    rows.push(Line::from(Span::styled(format!("  revu {} · MIT License", env!("CARGO_PKG_VERSION")), dim)));
+    rows.push(Line::from(Span::styled(format!("  {COPYRIGHT}"), dim)));
     let w = if two_cols { 2 * COL_W as u16 + 2 } else { COL_W as u16 + 2 }.min(area.width.saturating_sub(2));
     let h = (rows.len() as u16 + 3).min(area.height.saturating_sub(2));
     let visible = h.saturating_sub(3) as usize;
