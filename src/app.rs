@@ -128,7 +128,10 @@ impl App {
     pub fn write_summary(&self) -> String {
         let (a, r, _) = self.review.counts();
         let base = if let Some(b) = &self.review.base {
-            format!("Write (vs {})? revert {r} hunk(s) as a staged change, {a} approved, feedback → .revu/feedback.md", b.name)
+            format!(
+                "Write (vs {})? revert {r} hunk(s) as a staged change, {a} approved, feedback → .revu/feedback.md",
+                b.name
+            )
         } else if self.can_apply {
             format!("Write? stage {a} hunk(s), revert {r}, feedback → .revu/feedback.md")
         } else {

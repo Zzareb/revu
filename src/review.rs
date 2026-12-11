@@ -82,15 +82,9 @@ impl Review {
 
     /// The next pending hunk after (file, hunk), wrapping around.
     pub fn next_pending(&self, file: usize, hunk: usize) -> Option<(usize, usize)> {
-        let all: Vec<(usize, usize)> = self
-            .decisions
-            .iter()
-            .enumerate()
-            .flat_map(|(f, ds)| (0..ds.len()).map(move |h| (f, h)))
-            .collect();
+        let all: Vec<(usize, usize)> =
+            self.decisions.iter().enumerate().flat_map(|(f, ds)| (0..ds.len()).map(move |h| (f, h))).collect();
         let start = all.iter().position(|&p| p == (file, hunk)).map_or(0, |i| i + 1);
-        (0..all.len())
-            .map(|i| all[(start + i) % all.len()])
-            .find(|&(f, h)| self.decisions[f][h] == Decision::Pending)
+        (0..all.len()).map(|i| all[(start + i) % all.len()]).find(|&(f, h)| self.decisions[f][h] == Decision::Pending)
     }
 }

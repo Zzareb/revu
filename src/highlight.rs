@@ -60,11 +60,8 @@ impl Highlighter {
     }
 
     pub fn set_theme(&mut self, name: &str) -> Result<()> {
-        let found = self
-            .themes
-            .themes
-            .keys()
-            .find(|k| k.eq_ignore_ascii_case(name) && !UNSUPPORTED.contains(&k.as_str()));
+        let found =
+            self.themes.themes.keys().find(|k| k.eq_ignore_ascii_case(name) && !UNSUPPORTED.contains(&k.as_str()));
         match found {
             Some(k) => self.name = k.clone(),
             None => bail!("unknown theme {name:?}; run `revu --list-themes`"),
