@@ -301,6 +301,12 @@ fn apply_file(root: &Path, dir: &Path, ts: u128, review: &Review, fi: usize, out
     let accepted: Vec<usize> = accept_picks.iter().map(|(h, _)| *h).collect();
     let rejected: Vec<usize> = reject_picks.iter().map(|(h, _)| *h).collect();
     let path = f.path.as_str();
+    if path.ends_with('/') && !(accepted.is_empty() && rejected.is_empty()) {
+        anyhow::bail!(
+            "{path} is a git repository nested in this one; revu leaves it alone \
+             (add it with `git submodule add`, or to .gitignore)"
+        );
+    }
     if let Some(b) = review.base.as_ref() {
         return if rejected.is_empty() { Ok(()) } else { revert_to_base(root, dir, ts, f, &reject_picks, b, out) };
     }

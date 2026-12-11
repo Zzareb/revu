@@ -1,6 +1,9 @@
 //! Settings from `.revu.toml` at the repository root (shared with the team)
 //! and `~/.config/revu/config.toml` (personal defaults). The repository file
-//! wins for single values; lists from both apply.
+//! wins for single values; lists from both apply. The reviewer and the agent
+//! commands read `.revu.toml` as committed in the base of the review (HEAD, or
+//! the merge-base with `--base`), never the working tree: a change under review
+//! cannot hide itself. `.revu.toml` and `.gitattributes` are never ignored.
 //!
 //! ```toml
 //! theme = "OneHalfDark"          # color theme of the reviewer
@@ -118,6 +121,8 @@ pub struct Config {
     pub context: Option<u32>,
     pub icons: Icons,
     pub colors: Colors,
+    /// Something the person should know about the settings in use.
+    pub notice: Option<String>,
     ignore: Option<GlobSet>,
     accept: Option<GlobSet>,
     /// Patterns as written, for messages.
@@ -146,6 +151,20 @@ fn read(path: &Path) -> Result<Option<Raw>> {
     }
 }
 
+/// `.revu.toml` as committed in `rev` (a commit or tree), or `None` when it has none.
+fn committed(root: &Path, rev: &str) -> Option<String> {
+    let out = crate::diff::git(root).args(["show", &format!("{rev}:{FILE}")]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Files that change what revu shows: never ignored nor accepted in advance, so an
+/// edit to them is always in front of the reviewer.
+const PROTECTED: &[&str] = &[FILE, ".gitattributes", "**/.gitattributes"];
+
+fn protected(path: &str) -> bool {
+    PROTECTED.iter().any(|p| Glob::new(p).is_ok_and(|g| g.compile_matcher().is_match(path)))
+}
+
 /// A pattern without `/` matches the file name in any directory, like .gitignore.
 fn globs(patterns: &[String]) -> Result<Option<GlobSet>> {
     if patterns.is_empty() {
@@ -161,12 +180,34 @@ fn globs(patterns: &[String]) -> Result<Option<GlobSet>> {
 }
 
 impl Config {
+    /// Settings with the repository file read from the working tree.
     pub fn load(root: &Path) -> Result<Config> {
+        Self::load_at(root, None)
+    }
+
+    /// Settings with the repository file as committed in `rev` (the base of the
+    /// review), so changes under review cannot change what the review shows.
+    /// `notice` says when the working tree holds edits to it that are not used yet.
+    pub fn load_at(root: &Path, rev: Option<&str>) -> Result<Config> {
         let user = match user_file() {
             Some(p) => read(&p)?.unwrap_or_default(),
             None => Raw::default(),
         };
-        let repo = read(&root.join(FILE))?.unwrap_or_default();
+        let mut notice = None;
+        let repo = match rev {
+            None => read(&root.join(FILE))?.unwrap_or_default(),
+            Some(rev) => {
+                let text = committed(root, rev);
+                let local = std::fs::read_to_string(root.join(FILE)).ok();
+                if local.is_some() && local != text {
+                    notice = Some(format!("{FILE} has uncommitted edits; revu uses them once they are committed"));
+                }
+                match text {
+                    Some(t) => toml::from_str(&t).with_context(|| format!("reading {FILE} at {rev}"))?,
+                    None => Raw::default(),
+                }
+            }
+        };
         let ignore: Vec<String> = user.ignore.into_iter().chain(repo.ignore).collect();
         let accept: Vec<String> = user.accept.into_iter().chain(repo.accept).collect();
         Ok(Config {
@@ -174,6 +215,7 @@ impl Config {
             context: repo.context.or(user.context),
             icons: repo.icons.or(user.icons).unwrap_or_default(),
             colors: repo.colors.merge(user.colors)?,
+            notice,
             ignore: globs(&ignore)?,
             accept: globs(&accept)?,
             ignore_patterns: ignore,
@@ -182,10 +224,10 @@ impl Config {
     }
 
     pub fn ignored(&self, path: &str) -> bool {
-        self.ignore.as_ref().is_some_and(|g| g.is_match(path))
+        !protected(path) && self.ignore.as_ref().is_some_and(|g| g.is_match(path))
     }
 
     pub fn auto_accepted(&self, path: &str) -> bool {
-        self.accept.as_ref().is_some_and(|g| g.is_match(path))
+        !protected(path) && self.accept.as_ref().is_some_and(|g| g.is_match(path))
     }
 }
