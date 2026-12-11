@@ -221,7 +221,7 @@ fn install_script_checks_the_same_rust_version_as_cargo() {
     let cargo = include_str!("../Cargo.toml");
     let msrv = cargo.lines().find_map(|l| l.strip_prefix("rust-version = ")).unwrap().trim_matches('"');
     assert!(include_str!("../install.sh").contains(&format!("MIN_RUST=\"{msrv}\"")));
-    assert!(include_str!("../.github/workflows/ci.yml").contains(&format!("rust-toolchain@{msrv}")));
+    assert!(include_str!("../.github/workflows/ci.yml").contains(&format!("toolchain: \"{msrv}\"")));
 }
 
 #[test]
@@ -360,4 +360,30 @@ fn annotations_follow_their_hunk_until_it_changes() {
     assert_eq!(revu(root, &["annotate", &first, ""]).0, 0);
     assert!(json(root, &["list", "--json"])["hunks"][0]["note"].is_null());
     assert_eq!(revu(root, &["annotate", "ffffffff", "x"]).0, 2);
+}
+
+#[test]
+fn check_passes_only_when_every_staged_change_was_accepted_in_revu() {
+    let tmp = repo();
+    let root = tmp.path();
+    assert_eq!(revu(root, &["check"]).0, 0, "nothing staged");
+    // Staged by hand: not reviewed.
+    git(root, &["add", "new.rs"]);
+    let (code, _, err) = revu(root, &["check"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("new.rs"), "{err}");
+    git(root, &["restore", "--staged", "new.rs"]);
+    // Accepted in revu: reviewed, even partly.
+    let first = ids(&json(root, &["list", "--json"]))[0].clone();
+    assert_eq!(revu(root, &["accept", &first]).0, 0);
+    assert_eq!(revu(root, &["check"]).0, 0);
+    assert_eq!(json(root, &["check", "--json"])["ok"], true);
+    // Staging more of the file by hand makes it unreviewed again.
+    git(root, &["add", "a.txt"]);
+    let v = json_any(root, &["check", "--json"]);
+    assert_eq!(v["unreviewed"], serde_json::json!(["a.txt"]));
+}
+
+fn json_any(dir: &Path, args: &[&str]) -> Value {
+    serde_json::from_str(&revu(dir, args).1).unwrap()
 }

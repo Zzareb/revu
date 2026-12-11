@@ -8,6 +8,12 @@
   not seen in full in bold.
 - `snippets = [...]` in the config: Tab in an empty comment inserts the next one.
 - `revu --watch` rings (bell and OSC 9 notification) when the agent's edits have stopped for 8 seconds.
+- `revu check`: exits 1 when staged changes were not accepted in revu, for a pre-commit hook.
+- Homebrew (`brew tap zzareb/revu https://github.com/Zzareb/revu && brew install revu`), updated by each release, and
+  `cargo binstall` metadata.
+
+### Changed
+- GitHub Actions are pinned by commit SHA and kept up to date by Dependabot, with the Rust dependencies.
 
 ## 0.6.0
 
