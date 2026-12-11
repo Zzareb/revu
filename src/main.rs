@@ -451,7 +451,8 @@ fn run() -> Result<i32> {
     let base_args = base.as_ref().map(Base::diff_args).unwrap_or_default();
     // The snapshots compared by --since-review already hold untracked files.
     let untracked = !cli.no_untracked && !cli.since_review;
-    let config = Config::load(&root)?;
+    // The committed settings of the review's base: the changes under review cannot hide themselves.
+    let config = Config::load_at(&root, Some(base.as_ref().map_or("HEAD", |b| b.merge_base.as_str())))?;
     let context = cli.context.or(config.context).unwrap_or(3);
     let keep = |files: Vec<diff::FileDiff>| -> Vec<diff::FileDiff> {
         if cli.no_ignore {
@@ -588,6 +589,9 @@ fn tui(
     }
     if !pre.is_empty() && app.message.is_none() {
         app.message = Some(format!("{} file(s) accepted in advance by {} (u to undo).", pre.len(), revu::config::FILE));
+    }
+    if app.message.is_none() {
+        app.message = config.notice.clone();
     }
     let mut last_draft = draft::capture(&app.review, &ids, &scope);
 
