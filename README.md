@@ -74,11 +74,19 @@ curl -fsSL https://raw.githubusercontent.com/Zzareb/revu/main/install.sh | bash
 The script downloads the prebuilt binary for your machine from the [latest release](https://github.com/Zzareb/revu/releases/latest),
 checks its SHA-256 and puts it in `~/.local/bin`. When no binary fits (or with `--from-source`), it builds revu with
 cargo instead, which needs **Rust 1.88+** ([rustup.rs](https://rustup.rs)). Then it looks for Claude Code (the `claude`
-command on your PATH, or where its installers put it, such as `~/.claude/local/claude`) and installs the revu plugin if
-missing, updates it if older, enables it if disabled, and leaves it alone if it is current. Run it again to update.
+command on your PATH, or where its installers put it, such as `~/.claude/local/claude`) and asks two questions:
+
+- **Install the revu plugin?** (`/revu:feedback` and the agent guide). Once installed, later runs update it if older,
+  enable it if disabled, and leave it alone if current.
+- **Register revu as an MCP server, for all your projects?** (`claude mcp add --scope user revu -- revu mcp`), so Claude
+  can call revu as tools. Skipped when it is already registered.
+
+Enter means yes. Without a terminal to ask on (CI, scripts), it installs the plugin and only prints the MCP command;
+`--yes` answers yes to both, `--no-plugin` and `--no-mcp` skip them. Run it again to update.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Zzareb/revu/main/install.sh | bash -s -- --no-plugin    # binary only
+curl -fsSL https://raw.githubusercontent.com/Zzareb/revu/main/install.sh | bash -s -- --yes          # no questions
+curl -fsSL https://raw.githubusercontent.com/Zzareb/revu/main/install.sh | bash -s -- --no-plugin --no-mcp  # binary only
 curl -fsSL https://raw.githubusercontent.com/Zzareb/revu/main/install.sh | bash -s -- --from-source  # build with cargo
 REVU_BIN_DIR=/usr/local/bin ./install.sh   # where the binary goes (default ~/.local/bin)
 ```
@@ -107,6 +115,7 @@ Then, for Claude Code, either from the terminal:
 ```bash
 claude plugin marketplace add Zzareb/revu
 claude plugin install revu@revu
+claude mcp add --scope user revu -- revu mcp     # optional: revu as MCP tools
 ```
 
 or inside Claude Code:
@@ -131,6 +140,7 @@ revu guide >> CLAUDE.md      # Claude Code without the plugin
 curl -fsSL https://raw.githubusercontent.com/Zzareb/revu/main/install.sh | bash   # update
 rm ~/.local/bin/revu                     # remove the binary (or: cargo uninstall revu)
 claude plugin uninstall revu@revu        # remove the plugin
+claude mcp remove revu --scope user      # remove the MCP server
 ```
 
 ## Reviewing (the TUI)
@@ -311,7 +321,7 @@ Agents that speak MCP can call revu as tools instead: `revu mcp` serves `status`
 `accept`, `reject`, `annotate`, `feedback`, `reply` and `done` on stdin/stdout, in the directory it starts in.
 
 ```bash
-claude mcp add revu -- revu mcp        # Claude Code; other clients: command "revu", args ["mcp"]
+claude mcp add --scope user revu -- revu mcp   # Claude Code (install.sh offers it); other clients: command "revu", args ["mcp"]
 ```
 
 ```bash
