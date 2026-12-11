@@ -6,6 +6,21 @@ Works with Claude Code, Codex, Cursor, Gemini CLI, Aider, or any agent that can 
 
 ![revu reviewing an agent's changes](docs/screenshot.png)
 
+## Why revu?
+
+Your agent writes code faster than you can read it. Somewhere around the fourth file you start skimming, and by the
+ninth you type "looks good" and hope. Then you spend the afternoon explaining in a chat box which three lines out of
+four hundred were wrong, and the agent cheerfully rewrites the other 397.
+
+revu is the missing half of that conversation. The agent writes; **you review, like a teammate on a pull request**:
+keep the good hunks, throw out the bad ones, leave a note on the exact line that bugs you. Then one command hands it
+all back to the agent as a precise, machine-readable review. It fixes what you flagged, touches nothing you approved,
+and you only ever re-read what changed since last time.
+
+Human reviews, agent revises, repeat until it's right. No copy-pasting diffs into chat, no "undo everything you just
+did", no rubber stamps. Just a tight loop between you and your agent, running in your terminal.
+
+- [Why revu?](#why-revu)
 - [What's a hunk?](#whats-a-hunk)
 - [The loop](#the-loop)
 - [Install](#install)
