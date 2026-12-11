@@ -1,6 +1,6 @@
 //! Review state: decisions and comments, independent of the UI.
 
-use crate::diff::FileDiff;
+use crate::diff::{Base, FileDiff};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,12 +26,14 @@ pub struct Review {
     pub decisions: Vec<Vec<Decision>>,
     pub comments: BTreeMap<CommentKey, String>,
     pub note: String,
+    /// Set for branch reviews (`--base`): accepting changes nothing, rejecting reverts.
+    pub base: Option<Base>,
 }
 
 impl Review {
     pub fn new(files: Vec<FileDiff>) -> Self {
         let decisions = files.iter().map(|f| vec![Decision::Pending; f.hunks.len()]).collect();
-        Review { files, decisions, comments: BTreeMap::new(), note: String::new() }
+        Review { files, decisions, comments: BTreeMap::new(), note: String::new(), base: None }
     }
 
     /// (accepted, rejected, pending) hunk counts.

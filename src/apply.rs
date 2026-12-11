@@ -1,6 +1,6 @@
 //! Turning review decisions into git changes and a feedback file.
 
-use crate::diff::{git_out, git_stdin, FileDiff, FileKind};
+use crate::diff::{git, git_out, git_stdin, Base, FileDiff, FileKind};
 use crate::feedback;
 use crate::review::{Decision, Review};
 use crate::state::{self, ReviewState};
@@ -22,6 +22,10 @@ pub struct Outcome {
 /// Stage accepted hunks and revert rejected ones. The full original diff is
 /// saved to `.revu/backup-<time>.patch` first, and rejected untracked files
 /// are moved to `.revu/trash/<time>/` rather than deleted.
+///
+/// In a branch review (`review.base`), accepted hunks are left alone and
+/// rejected ones are reverted in both the working tree and the index, so the
+/// revert is staged as a new change on top of the branch.
 pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
     let dir = state::ensure_dir(root)?;
     let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
@@ -41,7 +45,7 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
         out.backup = Some(p);
     }
     for (i, f) in review.files.iter().enumerate() {
-        if let Err(e) = apply_file(root, &dir, ts, f, &review.decisions[i], &mut out) {
+        if let Err(e) = apply_file(root, &dir, ts, f, &review.decisions[i], review.base.as_ref(), &mut out) {
             out.errors.push(format!("{}: {e:#}", f.path));
         }
     }
@@ -53,15 +57,76 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
 pub fn write(root: &Path, review: &Review, apply_changes: bool) -> Result<Outcome> {
     let mut out = if apply_changes { apply(root, review)? } else { Outcome::default() };
     let md = feedback::render(review, apply_changes);
-    out.review = Some(state::record(root, &md, apply_changes, review.counts())?);
+    let base = review.base.as_ref().map(|b| b.name.as_str());
+    out.review = Some(state::record(root, &md, apply_changes, review.counts(), base)?);
     out.feedback = state::feedback_path(root);
     Ok(out)
 }
 
-fn apply_file(root: &Path, dir: &Path, ts: u128, f: &FileDiff, ds: &[Decision], out: &mut Outcome) -> Result<()> {
+/// Move a file to `.revu/trash/<ts>/` instead of deleting it.
+fn trash(root: &Path, dir: &Path, ts: u128, path: &str) -> Result<()> {
+    let src = root.join(path);
+    if !src.exists() {
+        return Ok(());
+    }
+    let dst = dir.join("trash").join(ts.to_string()).join(path);
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(&src, &dst).context("backing up file to .revu/trash")?;
+    fs::remove_file(src)?;
+    Ok(())
+}
+
+/// Branch review: undo rejected hunks relative to the merge-base, in the
+/// working tree and (where it holds the same content) the index.
+fn revert_to_base(root: &Path, dir: &Path, ts: u128, f: &FileDiff, rejected: &[usize], b: &Base, out: &mut Outcome) -> Result<()> {
+    let path = f.path.as_str();
+    match f.kind {
+        FileKind::Untracked => {
+            trash(root, dir, ts, path)?;
+            out.reverted += 1;
+        }
+        FileKind::Binary | FileKind::ModeOnly => {
+            let spec = format!("{}:{path}", b.merge_base);
+            let in_base = git(root).args(["cat-file", "-e", &spec]).output()?.status.success();
+            if in_base {
+                git_out(root, &["checkout", &b.merge_base, "--", path])?;
+            } else {
+                trash(root, dir, ts, path)?;
+                git_out(root, &["rm", "-q", "--cached", "--ignore-unmatch", "--", path])?;
+            }
+            out.reverted += 1;
+        }
+        FileKind::Modified | FileKind::Added | FileKind::Deleted => {
+            let patch = f.patch(rejected);
+            git_stdin(root, &["apply", "-R", "--whitespace=nowarn", "-"], &patch)?;
+            // Stage the revert too. This only fails when the index holds a different
+            // version of these lines (e.g. partly staged edits); the working tree is
+            // reverted either way.
+            let _ = git_stdin(root, &["apply", "-R", "--cached", "--whitespace=nowarn", "-"], &patch);
+            out.reverted += rejected.len();
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_file(
+    root: &Path,
+    dir: &Path,
+    ts: u128,
+    f: &FileDiff,
+    ds: &[Decision],
+    base: Option<&Base>,
+    out: &mut Outcome,
+) -> Result<()> {
     let accepted: Vec<usize> = (0..ds.len()).filter(|&i| ds[i] == Decision::Accept).collect();
     let rejected: Vec<usize> = (0..ds.len()).filter(|&i| ds[i] == Decision::Reject).collect();
     let path = f.path.as_str();
+    if let Some(b) = base {
+        return if rejected.is_empty() { Ok(()) } else { revert_to_base(root, dir, ts, f, &rejected, b, out) };
+    }
 
     match f.kind {
         FileKind::Untracked => {
@@ -69,12 +134,7 @@ fn apply_file(root: &Path, dir: &Path, ts: u128, f: &FileDiff, ds: &[Decision], 
                 git_out(root, &["add", "--", path])?;
                 out.staged += 1;
             } else if !rejected.is_empty() {
-                let trash = dir.join("trash").join(ts.to_string()).join(path);
-                if let Some(parent) = trash.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::copy(root.join(path), &trash).context("backing up file to .revu/trash")?;
-                fs::remove_file(root.join(path))?;
+                trash(root, dir, ts, path)?;
                 out.reverted += 1;
             }
         }

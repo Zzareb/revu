@@ -1,6 +1,6 @@
 //! Loading and parsing unified diffs from git.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -229,6 +229,39 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
         }
     }
     files
+}
+
+/// A branch review: everything since the current branch split from `name`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Base {
+    /// What the user passed, e.g. `main` or `origin/main`.
+    pub name: String,
+    /// The commit both histories share; the diff starts here.
+    pub merge_base: String,
+    /// The current branch name (`HEAD` when detached).
+    pub branch: String,
+}
+
+impl Base {
+    pub fn resolve(root: &Path, name: &str) -> Result<Base> {
+        let commit = git_out(root, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")])
+            .map_err(|_| anyhow!("unknown base {name:?}: not a branch, tag or commit"))?;
+        let mb = git_out(root, &["merge-base", commit.trim(), "HEAD"])
+            .with_context(|| format!("{name} and HEAD have no common history"))?;
+        let branch = git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "HEAD".into());
+        Ok(Base { name: name.to_string(), merge_base: mb.trim().to_string(), branch })
+    }
+
+    pub fn short(&self) -> &str {
+        &self.merge_base[..self.merge_base.len().min(7)]
+    }
+
+    /// Arguments for `git diff`: the working tree against the merge-base.
+    pub fn diff_args(&self) -> Vec<String> {
+        vec![self.merge_base.clone()]
+    }
 }
 
 pub fn git(root: &Path) -> Command {

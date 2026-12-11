@@ -6,6 +6,7 @@ use revu::cli::{self, Selection};
 use revu::highlight::Highlighter;
 use revu::review::{Decision, Review};
 use revu::state::{self, Live};
+use revu::diff::Base;
 use revu::{apply, diff, ui};
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -28,6 +29,10 @@ struct Cli {
     /// Skip untracked files
     #[arg(long, global = true)]
     no_untracked: bool,
+    /// Review the whole branch: everything since it split from REF (commits, staged,
+    /// unstaged, new files). Accepting changes nothing; rejecting stages a revert.
+    #[arg(long, global = true, value_name = "REF")]
+    base: Option<String>,
     #[command(flatten)]
     tui: TuiArgs,
 }
@@ -127,36 +132,50 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     let root = diff::repo_root()?;
-    let load = || diff::load(&root, &[], !cli.no_untracked, cli.context);
+    let base = cli.base.as_deref().map(|b| Base::resolve(&root, b)).transpose()?;
+    let base_args = base.as_ref().map(Base::diff_args).unwrap_or_default();
+    let load = || diff::load(&root, &base_args, !cli.no_untracked, cli.context);
 
     match &cli.cmd {
-        None => tui(&cli, root),
+        None => tui(&cli, root, base),
         Some(Cmd::List { json, diff }) => Ok(cli::list(&load()?, *json, *diff)),
         Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json)),
-        Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json),
-        Some(Cmd::Reject(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Reject, s.json),
+        Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json, base.clone()),
+        Some(Cmd::Reject(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Reject, s.json, base.clone()),
         Some(Cmd::Feedback { done, json }) => cli::feedback(&root, *done, *json),
-        Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json),
+        Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref()),
         Some(Cmd::Guide) => unreachable!(),
     }
 }
 
-fn tui(cli: &Cli, root: PathBuf) -> Result<i32> {
+fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
     let mut git_args = cli.tui.git_args.clone();
     if cli.tui.staged {
         git_args.insert(0, "--staged".into());
     }
+    if base.is_some() && !git_args.is_empty() {
+        bail!("--base cannot be combined with --staged or git diff arguments");
+    }
     let can_apply = git_args.is_empty();
+    if let Some(b) = &base {
+        git_args = b.diff_args();
+    }
     let files = diff::load(&root, &git_args, can_apply && !cli.no_untracked, cli.context)?;
     if files.is_empty() {
-        println!("revu: no changes to review.");
+        match &base {
+            Some(b) => println!("revu: no changes on {} since {}.", b.branch, b.name),
+            None => println!("revu: no changes to review."),
+        }
         return Ok(0);
     }
     if !std::io::stdout().is_terminal() {
         bail!("the reviewer needs an interactive terminal (agents: see `revu guide`)");
     }
     let hl = Highlighter::new(&cli.tui.theme)?;
-    let mut app = App::new(root, Review::new(files), can_apply, hl);
+    let mut review = Review::new(files);
+    review.base = base;
+    let branch = review.base.is_some();
+    let mut app = App::new(root, review, can_apply, hl);
     if let Ok((Some(st), live @ (Live::Open | Live::Stale))) = state::live(&app.root) {
         app.open_review = Some(format!("{} review from {}", live.as_str(), state::ago(st.created)));
     }
@@ -184,7 +203,9 @@ fn tui(cli: &Cli, root: PathBuf) -> Result<i32> {
         Exit::Write => {
             let out = apply::write(&app.root, &app.review, can_apply)?;
             let rel = |p: &std::path::Path| p.strip_prefix(&app.root).unwrap_or(p).display().to_string();
-            if can_apply {
+            if branch {
+                println!("revu: reverted {} hunk(s); the reverts are staged as a new change, commit them.", out.reverted);
+            } else if can_apply {
                 println!("revu: staged {} hunk(s), reverted {}.", out.staged, out.reverted);
             }
             if let Some(b) = &out.backup {

@@ -4,7 +4,7 @@
 //! 3 no open review (`revu feedback` in text mode).
 
 use crate::apply;
-use crate::diff::{FileDiff, LineKind};
+use crate::diff::{Base, FileDiff, LineKind};
 use crate::review::{Decision, Review};
 use crate::state::{self, Live};
 use anyhow::Result;
@@ -211,13 +211,23 @@ fn selection_error(e: &str, json_out: bool) -> i32 {
 }
 
 /// Accept (stage) or reject (revert) the selected hunks right away.
-pub fn decide(root: &Path, files: Vec<FileDiff>, sel: &Selection, d: Decision, json_out: bool) -> Result<i32> {
+/// Accept (stage) or reject (revert) the selected hunks right away. With a
+/// base branch, accept only approves and reject stages a revert.
+pub fn decide(
+    root: &Path,
+    files: Vec<FileDiff>,
+    sel: &Selection,
+    d: Decision,
+    json_out: bool,
+    base: Option<Base>,
+) -> Result<i32> {
     let ids = hunk_ids(&files);
     let picked = match resolve(&files, &ids, sel) {
         Ok(p) => p,
         Err(e) => return Ok(selection_error(&e, json_out)),
     };
     let mut review = Review::new(files);
+    review.base = base;
     for &(f, h) in &picked {
         review.decide(f, h, d);
     }
@@ -232,9 +242,11 @@ pub fn decide(root: &Path, files: Vec<FileDiff>, sel: &Selection, d: Decision, j
     let out = apply::apply(root, &review)?;
     let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
     let action = if d == Decision::Accept { "accept" } else { "reject" };
+    let branch = review.base.is_some();
     if json_out {
         print_json(&json!({
             "action": action,
+            "base": review.base.as_ref().map(|b| b.name.clone()),
             "hunks": affected,
             "staged": out.staged,
             "reverted": out.reverted,
@@ -242,8 +254,12 @@ pub fn decide(root: &Path, files: Vec<FileDiff>, sel: &Selection, d: Decision, j
             "errors": out.errors,
         }));
     } else {
-        if d == Decision::Accept {
+        if d == Decision::Accept && branch {
+            println!("approved {} hunk(s): {} (with --base, accepted hunks stay as they are)", affected.len(), affected.join(" "));
+        } else if d == Decision::Accept {
             println!("staged {} hunk(s): {}", affected.len(), affected.join(" "));
+        } else if branch {
+            println!("reverted {} hunk(s): {} (staged as a new change; commit it)", affected.len(), affected.join(" "));
         } else {
             println!("reverted {} hunk(s): {}", affected.len(), affected.join(" "));
         }
@@ -332,21 +348,30 @@ pub fn feedback(root: &Path, done: bool, json_out: bool) -> Result<i32> {
 }
 
 /// One-shot overview of pending changes and the review state.
-pub fn status(root: &Path, files: &[FileDiff], json_out: bool) -> Result<i32> {
+pub fn status(root: &Path, files: &[FileDiff], json_out: bool, base: Option<&Base>) -> Result<i32> {
     let hunks: usize = files.iter().map(|f| f.hunks.len()).sum();
     let (st, live) = state::live(root)?;
     if json_out {
         print_json(&json!({
-            "changes": { "files": files.len(), "hunks": hunks },
+            "changes": {
+                "files": files.len(),
+                "hunks": hunks,
+                "base": base.map(|b| b.name.clone()),
+                "merge_base": base.map(|b| b.merge_base.clone()),
+            },
             "review": review_json(root, st.as_ref(), live, false)?,
         }));
         return Ok(0);
     }
-    println!("changes: {} file(s), {hunks} hunk(s) not staged", files.len());
+    match base {
+        Some(b) => println!("changes: {} file(s), {hunks} hunk(s) on {} since {} ({})", files.len(), b.branch, b.name, b.short()),
+        None => println!("changes: {} file(s), {hunks} hunk(s) not staged", files.len()),
+    }
     let line = match (&st, live) {
         (Some(st), Live::Open) => format!(
-            "open ({}): {} rejected, {} accepted. Read it with `revu feedback`.",
+            "open ({}{}): {} rejected, {} accepted. Read it with `revu feedback`.",
             state::ago(st.created),
+            st.base.as_ref().map(|b| format!(", branch review against {b}")).unwrap_or_default(),
             st.rejected,
             st.accepted
         ),
