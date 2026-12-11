@@ -62,14 +62,25 @@ fn f1_shows_every_key_and_scrolls_on_short_terminals() {
     let mut t = Terminal::new(TestBackend::new(80, 60)).unwrap();
     t.draw(|f| ui::render(f, &mut a)).unwrap();
     let s = screen(&t);
-    for want in ["revu keys", "Move", "Decide", "Comment", "View", "Files", "next snippet", "this help"] {
+    for want in [
+        "revu keys",
+        "Move",
+        "Decide",
+        "Comment",
+        "View",
+        "Files",
+        "next snippet",
+        "this help",
+        "MIT License",
+        ui::COPYRIGHT,
+    ] {
         assert!(s.contains(want), "{want} missing:\n{s}");
     }
     // Wide but short: two columns, still everything.
     let mut t = Terminal::new(TestBackend::new(140, 34)).unwrap();
     t.draw(|f| ui::render(f, &mut a)).unwrap();
     let s = screen(&t);
-    assert!(s.contains("Move") && s.contains("this help"), "{s}");
+    assert!(s.contains("Move") && s.contains("this help") && s.contains(ui::COPYRIGHT), "{s}");
     // Narrow and short: scrolls with j, closes on any other key.
     let mut t = Terminal::new(TestBackend::new(70, 20)).unwrap();
     t.draw(|f| ui::render(f, &mut a)).unwrap();
@@ -78,9 +89,14 @@ fn f1_shows_every_key_and_scrolls_on_short_terminals() {
         key(&mut a, KeyCode::Char('j'));
     }
     t.draw(|f| ui::render(f, &mut a)).unwrap();
-    assert!(screen(&t).contains("this help"), "{}", screen(&t));
+    assert!(screen(&t).contains(ui::COPYRIGHT), "{}", screen(&t));
     key(&mut a, KeyCode::Char('q'));
     t.draw(|f| ui::render(f, &mut a)).unwrap();
     assert!(!screen(&t).contains("revu keys"), "{}", screen(&t));
     assert!(screen(&t).contains("F1 help"));
+}
+
+#[test]
+fn the_help_shows_the_copyright_of_the_license() {
+    assert!(include_str!("../LICENSE").lines().any(|l| l == ui::COPYRIGHT));
 }
