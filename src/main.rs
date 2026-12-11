@@ -18,7 +18,7 @@ use std::path::PathBuf;
 /// Without a command, opens the interactive reviewer. The commands are for
 /// coding agents and scripts; run `revu guide` for agent instructions.
 #[derive(Parser)]
-#[command(name = "revu", version, args_conflicts_with_subcommands = true)]
+#[command(name = "revu", version)]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -42,9 +42,9 @@ struct TuiArgs {
     /// Review staged changes instead of the working tree (review-only)
     #[arg(long)]
     staged: bool,
-    /// Color theme (see --list-themes; press t to cycle)
-    #[arg(long, default_value = "OneHalfDark")]
-    theme: String,
+    /// Color theme, OneHalfDark by default (see --list-themes; press t to cycle)
+    #[arg(long, value_name = "NAME")]
+    theme: Option<String>,
     /// List available themes and exit
     #[arg(long)]
     list_themes: bool,
@@ -110,6 +110,20 @@ enum Cmd {
     Guide,
 }
 
+impl Cmd {
+    fn name(&self) -> &'static str {
+        match self {
+            Cmd::List { .. } => "list",
+            Cmd::Show(_) => "show",
+            Cmd::Accept(_) => "accept",
+            Cmd::Reject(_) => "reject",
+            Cmd::Feedback { .. } => "feedback",
+            Cmd::Status { .. } => "status",
+            Cmd::Guide => "guide",
+        }
+    }
+}
+
 fn main() {
     let code = match run() {
         Ok(c) => c,
@@ -123,6 +137,18 @@ fn main() {
 
 fn run() -> Result<i32> {
     let cli = Cli::parse();
+    let t = &cli.tui;
+    if let Some(cmd) = &cli.cmd {
+        let tui_only = [
+            (t.staged, "--staged"),
+            (t.theme.is_some(), "--theme"),
+            (t.list_themes, "--list-themes"),
+            (!t.git_args.is_empty(), "`-- <git args>`"),
+        ];
+        if let Some((_, flag)) = tui_only.iter().find(|(set, _)| *set) {
+            bail!("{flag} only applies to the interactive reviewer, not to `revu {}`", cmd.name());
+        }
+    }
     if cli.tui.list_themes {
         Highlighter::theme_names().iter().for_each(|n| println!("{n}"));
         return Ok(0);
@@ -171,7 +197,7 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
     if !std::io::stdout().is_terminal() {
         bail!("the reviewer needs an interactive terminal (agents: see `revu guide`)");
     }
-    let hl = Highlighter::new(&cli.tui.theme)?;
+    let hl = Highlighter::new(cli.tui.theme.as_deref().unwrap_or("OneHalfDark"))?;
     let mut review = Review::new(files);
     review.base = base;
     let branch = review.base.is_some();

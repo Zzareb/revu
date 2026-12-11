@@ -147,7 +147,7 @@ revu list                # every unstaged hunk with its id
 revu show <id>...        # diff of hunks
 revu accept <id>...      # stage hunks       (or --file PATH, --all)
 revu reject <id>...      # revert hunks      (or --file PATH, --all)
-revu list --base main    # any command with --base works on the whole branch
+revu list --base main    # any command with --base (before or after it) works on the whole branch
 ```
 
 ```console
