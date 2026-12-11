@@ -169,3 +169,17 @@ fn rejecting_a_committed_hunk_with_uncommitted_edits_on_top_warns_it_is_not_stag
     assert!(files(&json(r, &["list", "--json", "--base", "main"])).is_empty());
     assert!(git(r, &["diff"]).contains("-B"));
 }
+
+#[test]
+fn global_options_work_before_or_after_the_command() {
+    let tmp = repo();
+    let r = tmp.path();
+    let after = json(r, &["list", "--json", "--base", "main"]);
+    assert_eq!(json(r, &["--base", "main", "list", "--json"]), after);
+    assert_eq!(json(r, &["-U", "3", "list", "--json"]), json(r, &["list", "--json", "-U", "3"]));
+
+    // TUI-only options are refused with a command instead of silently ignored.
+    let (code, _, err) = revu(r, &["--staged", "list"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("--staged only applies to the interactive reviewer"), "{err}");
+}
