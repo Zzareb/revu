@@ -6,6 +6,7 @@ use crate::review::{CommentKey, Decision, Review};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
@@ -48,11 +49,13 @@ pub struct App {
     pub mode: Mode,
     pub focus: Focus,
     pub input: String,
+    /// Caret position in `input`, as a byte index on a char boundary.
+    pub caret: usize,
     pub message: Option<String>,
     pub hl: Highlighter,
     /// Set when an earlier review is still open; writing replaces it (it stays in history).
     pub open_review: Option<String>,
-    cache: HashMap<usize, Vec<Vec<Spans>>>,
+    cache: HashMap<usize, Rc<Vec<Vec<Spans>>>>,
 }
 
 impl App {
@@ -68,6 +71,7 @@ impl App {
             mode: Mode::Normal,
             focus: Focus::Diff,
             input: String::new(),
+            caret: 0,
             message: None,
             hl,
             open_review: None,
@@ -107,12 +111,12 @@ impl App {
     }
 
     /// Highlighted spans for a file, computed on first use.
-    pub fn spans(&mut self, file: usize) -> &Vec<Vec<Spans>> {
+    pub fn spans(&mut self, file: usize) -> Rc<Vec<Vec<Spans>>> {
         if !self.cache.contains_key(&file) {
             let s = self.hl.file(&self.review.files[file]);
-            self.cache.insert(file, s);
+            self.cache.insert(file, Rc::new(s));
         }
-        &self.cache[&file]
+        Rc::clone(&self.cache[&file])
     }
 
     pub fn comment_target_label(&self, key: CommentKey) -> String {
@@ -128,7 +132,10 @@ impl App {
     pub fn write_summary(&self) -> String {
         let (a, r, _) = self.review.counts();
         let base = if let Some(b) = &self.review.base {
-            format!("Write (vs {})? revert {r} hunk(s) as a staged change, {a} approved, feedback → .revu/feedback.md", b.name)
+            format!(
+                "Write (vs {})? revert {r} hunk(s) as a staged change, {a} approved, feedback → .revu/feedback.md",
+                b.name
+            )
         } else if self.can_apply {
             format!("Write? stage {a} hunk(s), revert {r}, feedback → .revu/feedback.md")
         } else {
@@ -235,31 +242,96 @@ impl App {
         None
     }
 
+    /// Start editing `text` in `mode`, with the caret at the end.
+    fn start_input(&mut self, text: String, mode: Mode) {
+        self.caret = text.len();
+        self.input = text;
+        self.mode = mode;
+    }
+
+    fn prev_boundary(&self, i: usize) -> usize {
+        self.input[..i].char_indices().next_back().map_or(0, |(j, _)| j)
+    }
+
+    fn next_boundary(&self, i: usize) -> usize {
+        self.input[i..].chars().next().map_or(i, |c| i + c.len_utf8())
+    }
+
+    /// Insert pasted text at the caret. Comments are one line, so line breaks become spaces.
+    pub fn paste(&mut self, text: &str) {
+        if !matches!(self.mode, Mode::Comment(_) | Mode::Note) {
+            return;
+        }
+        let clean: String = text.replace("\r\n", " ").replace(['\n', '\r', '\t'], " ");
+        self.input.insert_str(self.caret, &clean);
+        self.caret += clean.len();
+    }
+
     /// Line editing for comment input. Returns the text when submitted.
     fn edit_input(&mut self, key: KeyEvent, ctrl: bool) -> Option<String> {
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             KeyCode::Enter => {
                 self.mode = Mode::Normal;
+                self.caret = 0;
                 return Some(std::mem::take(&mut self.input));
             }
             KeyCode::Esc => {
                 self.mode = Mode::Normal;
                 self.input.clear();
+                self.caret = 0;
             }
-            KeyCode::Backspace => {
-                self.input.pop();
+            KeyCode::Backspace if self.caret > 0 => {
+                let p = self.prev_boundary(self.caret);
+                self.input.replace_range(p..self.caret, "");
+                self.caret = p;
             }
-            KeyCode::Char('u') if ctrl => self.input.clear(),
+            KeyCode::Delete if self.caret < self.input.len() => {
+                let n = self.next_boundary(self.caret);
+                self.input.replace_range(self.caret..n, "");
+            }
+            KeyCode::Left if ctrl || alt => self.caret = self.word_left(),
+            KeyCode::Right if ctrl || alt => self.caret = self.word_right(),
+            KeyCode::Left => self.caret = self.prev_boundary(self.caret),
+            KeyCode::Right => self.caret = self.next_boundary(self.caret),
+            KeyCode::Home => self.caret = 0,
+            KeyCode::End => self.caret = self.input.len(),
+            KeyCode::Char('a') if ctrl => self.caret = 0,
+            KeyCode::Char('e') if ctrl => self.caret = self.input.len(),
+            KeyCode::Char('b') if alt => self.caret = self.word_left(),
+            KeyCode::Char('f') if alt => self.caret = self.word_right(),
+            KeyCode::Char('u') if ctrl => {
+                self.input.replace_range(..self.caret, "");
+                self.caret = 0;
+            }
+            KeyCode::Char('k') if ctrl => self.input.truncate(self.caret),
             KeyCode::Char('w') if ctrl => {
-                let t = self.input.trim_end().len();
-                self.input.truncate(t);
-                let cut = self.input.rfind(' ').map_or(0, |i| i + 1);
-                self.input.truncate(cut);
+                let p = self.word_left();
+                self.input.replace_range(p..self.caret, "");
+                self.caret = p;
             }
-            KeyCode::Char(c) if !ctrl => self.input.push(c),
+            KeyCode::Char(c) if !ctrl && !alt => {
+                self.input.insert(self.caret, c);
+                self.caret += c.len_utf8();
+            }
             _ => {}
         }
         None
+    }
+
+    /// Start of the word before the caret (skipping spaces first).
+    fn word_left(&self) -> usize {
+        let before = &self.input[..self.caret];
+        let t = before.trim_end_matches(' ').len();
+        before[..t].rfind(' ').map_or(0, |i| i + 1)
+    }
+
+    /// End of the word after the caret (skipping spaces first).
+    fn word_right(&self) -> usize {
+        let after = &self.input[self.caret..];
+        let skip = after.len() - after.trim_start_matches(' ').len();
+        let rest = &after[skip..];
+        self.caret + skip + rest.find(' ').unwrap_or(rest.len())
     }
 
     /// Keys while the file list has focus: browse files, decide whole files.
@@ -286,8 +358,7 @@ impl App {
             KeyCode::Char('w') => self.mode = Mode::ConfirmWrite,
             KeyCode::Char('t') => self.cycle_theme(),
             KeyCode::Char('C') => {
-                self.input = self.review.note.clone();
-                self.mode = Mode::Note;
+                self.start_input(self.review.note.clone(), Mode::Note);
             }
             KeyCode::Char('?') => self.mode = Mode::Help,
             _ => {}
@@ -346,8 +417,7 @@ impl App {
             }
             KeyCode::Char('c') => {
                 let k = self.row_key(self.current_row());
-                self.input = self.review.comments.get(&k).cloned().unwrap_or_default();
-                self.mode = Mode::Comment(k);
+                self.start_input(self.review.comments.get(&k).cloned().unwrap_or_default(), Mode::Comment(k));
             }
             KeyCode::Char('x') => {
                 let k = self.row_key(self.current_row());
@@ -356,8 +426,7 @@ impl App {
                 }
             }
             KeyCode::Char('C') => {
-                self.input = self.review.note.clone();
-                self.mode = Mode::Note;
+                self.start_input(self.review.note.clone(), Mode::Note);
             }
             KeyCode::Char('t') => self.cycle_theme(),
             KeyCode::Char('w') => self.mode = Mode::ConfirmWrite,

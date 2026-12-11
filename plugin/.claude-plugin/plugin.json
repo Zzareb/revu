@@ -1,6 +1,6 @@
 {
   "name": "revu",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Close the loop with the revu TUI: Claude acts on the hunks you rejected and the comments you left, and can stage or revert hunks by id.",
   "keywords": [
     "code-review",

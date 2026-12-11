@@ -100,7 +100,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let pal = palette(app);
     let area = f.area();
     f.render_widget(Block::new().style(Style::new().bg(pal.bg).fg(pal.fg)), area);
-    let [top, main, bottom] = Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1)]).areas(area);
+    let [top, main, bottom] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1)]).areas(area);
     let list_w = (area.width / 4).clamp(22, 42);
     let [left, right] = Layout::horizontal([Constraint::Length(list_w), Constraint::Min(20)]).areas(main);
 
@@ -178,7 +179,8 @@ fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
     let block = Block::bordered()
         .title(format!(" Files ({}) ", app.review.files.len()))
         .border_style(Style::new().fg(if focused { pal.accent } else { pal.dim }));
-    let list = List::new(items).block(block).highlight_style(Style::new().bg(pal.cursor_bg).add_modifier(Modifier::BOLD));
+    let list =
+        List::new(items).block(block).highlight_style(Style::new().bg(pal.cursor_bg).add_modifier(Modifier::BOLD));
     let mut state = ListState::default().with_selected(Some(app.file));
     f.render_stateful_widget(list, area, &mut state);
 }
@@ -186,12 +188,24 @@ fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
 fn badge(pal: Palette, d: Decision) -> Span<'static> {
     match d {
         Decision::Pending => Span::styled(" ○ PENDING ", Style::new().fg(pal.bg).bg(pal.dim)),
-        Decision::Accept => Span::styled(" ✓ ACCEPTED ", Style::new().fg(pal.bg).bg(pal.add_fg).add_modifier(Modifier::BOLD)),
-        Decision::Reject => Span::styled(" ✗ REJECTED ", Style::new().fg(pal.bg).bg(pal.del_fg).add_modifier(Modifier::BOLD)),
+        Decision::Accept => {
+            Span::styled(" ✓ ACCEPTED ", Style::new().fg(pal.bg).bg(pal.add_fg).add_modifier(Modifier::BOLD))
+        }
+        Decision::Reject => {
+            Span::styled(" ✗ REJECTED ", Style::new().fg(pal.bg).bg(pal.del_fg).add_modifier(Modifier::BOLD))
+        }
     }
 }
 
-fn header_line(pal: Palette, h: &Hunk, idx: usize, total: usize, d: Decision, cursor: bool, width: usize) -> Line<'static> {
+fn header_line(
+    pal: Palette,
+    h: &Hunk,
+    idx: usize,
+    total: usize,
+    d: Decision,
+    cursor: bool,
+    width: usize,
+) -> Line<'static> {
     let bg = if cursor { pal.cursor_bg } else { mix(pal.bg, pal.accent, 0.08) };
     let b = badge(pal, d);
     let mut used = b.content.width();
@@ -207,7 +221,16 @@ fn header_line(pal: Palette, h: &Hunk, idx: usize, total: usize, d: Decision, cu
     Line::from(spans)
 }
 
-fn code_line(pal: Palette, dl: &DiffLine, spans: &Spans, d: Decision, cursor: bool, width: usize) -> Line<'static> {
+/// One diff line, wrapped to `width`: long lines continue on extra rows under
+/// an empty gutter instead of being cut off.
+fn code_line(
+    pal: Palette,
+    dl: &DiffLine,
+    spans: &Spans,
+    d: Decision,
+    cursor: bool,
+    width: usize,
+) -> Vec<Line<'static>> {
     let (marker, base_bg, mfg) = match dl.kind {
         LineKind::Add => ("+", pal.add_bg, pal.add_fg),
         LineKind::Del => ("-", pal.del_bg, pal.del_fg),
@@ -222,43 +245,70 @@ fn code_line(pal: Palette, dl: &DiffLine, spans: &Spans, d: Decision, cursor: bo
     } else {
         Style::new().fg(pal.dim).bg(pal.bg)
     };
-    let mut used = gutter.width() + 2;
+    let lead = gutter.width() + 2;
+    let mut lines = Vec::new();
     let mut out = vec![
-        Span::styled(gutter, gstyle),
+        Span::styled(gutter.clone(), gstyle),
         Span::styled(format!("{marker} "), Style::new().fg(mfg).bg(bg).add_modifier(Modifier::BOLD)),
     ];
+    let mut used = lead;
+    let room = width.saturating_sub(lead).max(1);
     for (color, text) in spans {
-        if used >= width {
-            break;
-        }
         // Rejected changes fade out so the remaining diff stands out.
         let fg = if d == Decision::Reject { mix(*color, bg, 0.55) } else { *color };
-        let (t, w) = fit(text, width - used);
-        used += w;
         let mut st = Style::new().fg(fg).bg(bg);
         if dl.kind == LineKind::NoNewline {
             st = st.fg(pal.dim).add_modifier(Modifier::ITALIC);
         }
-        out.push(Span::styled(t, st));
+        let mut rest: &str = text;
+        while !rest.is_empty() {
+            if used >= width {
+                pad(&mut out, used, width, bg);
+                lines.push(Line::from(std::mem::take(&mut out)));
+                out.push(Span::styled(" ".repeat(gutter.width()), Style::new().bg(pal.bg)));
+                out.push(Span::styled("↪ ", Style::new().fg(pal.dim).bg(bg)));
+                used = lead;
+            }
+            let (t, w) = fit(rest, width.saturating_sub(used).min(room));
+            if t.is_empty() {
+                // A character wider than the room left: move it to the next row.
+                used = width;
+                continue;
+            }
+            rest = &rest[t.len()..];
+            used += w;
+            out.push(Span::styled(t, st));
+        }
     }
     pad(&mut out, used, width, bg);
-    Line::from(out)
+    lines.push(Line::from(out));
+    lines
 }
 
-fn comment_line(pal: Palette, text: &str, width: usize) -> Line<'static> {
+fn comment_lines(pal: Palette, text: &str, width: usize) -> Vec<Line<'static>> {
     let prefix = "            ✎ ";
-    let (t, _) = fit(text, width.saturating_sub(prefix.width()));
-    Line::from(vec![
-        Span::styled(prefix, Style::new().fg(pal.warn)),
-        Span::styled(t, Style::new().fg(pal.warn).add_modifier(Modifier::ITALIC)),
-    ])
+    let room = width.saturating_sub(prefix.width()).max(1);
+    let mut lines = Vec::new();
+    let mut rest = text;
+    let mut first = true;
+    while first || !rest.is_empty() {
+        let (t, _) = fit(rest, room);
+        let t = if t.is_empty() && !rest.is_empty() { rest.chars().next().unwrap().to_string() } else { t };
+        rest = &rest[t.len()..];
+        let lead = if first { prefix.to_string() } else { " ".repeat(prefix.width()) };
+        lines.push(Line::from(vec![
+            Span::styled(lead, Style::new().fg(pal.warn)),
+            Span::styled(t, Style::new().fg(pal.warn).add_modifier(Modifier::ITALIC)),
+        ]));
+        first = false;
+    }
+    lines
 }
 
 fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
     let fi = app.file;
     let rows = app.rows(fi);
     app.cursor = app.cursor.min(rows.len() - 1);
-    app.spans(fi);
 
     let file = &app.review.files[fi];
     let title = Line::from(vec![
@@ -273,7 +323,7 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
     let width = inner.width as usize;
     let height = (inner.height as usize).max(1);
 
-    let spans = app.spans(fi).clone();
+    let spans = app.spans(fi);
     let file = &app.review.files[fi];
     let total = file.hunks.len();
     let mut lines: Vec<Line> = Vec::new();
@@ -291,12 +341,12 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
         if is_cursor {
             cur_start = lines.len();
         }
-        lines.push(match li {
-            None => header_line(pal, &file.hunks[h], h, total, d, is_cursor, width),
-            Some(l) => code_line(pal, &file.hunks[h].lines[l], &spans[h][l], d, is_cursor, width),
-        });
+        match li {
+            None => lines.push(header_line(pal, &file.hunks[h], h, total, d, is_cursor, width)),
+            Some(l) => lines.extend(code_line(pal, &file.hunks[h].lines[l], &spans[h][l], d, is_cursor, width)),
+        }
         if let Some(c) = app.review.comments.get(&(fi, h, li)) {
-            lines.push(comment_line(pal, c, width));
+            lines.extend(comment_lines(pal, c, width));
         }
         if is_cursor {
             cur_end = lines.len() - 1;
@@ -368,12 +418,21 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
             let hint = "  Enter save · Esc cancel";
             let prefix = format!(" ✎ {target} › ");
             let room = (area.width as usize).saturating_sub(prefix.width() + hint.width() + 1);
-            // Show the end of long input so the caret stays visible.
-            let shown = fit_left(&app.input, room);
+            // Keep the caret visible: the text before it fills from the right, the rest after.
+            let (before, after) = app.input.split_at(app.caret);
+            let shown_before = fit_left(before, room.saturating_sub(after.width().min(room / 2) + 1));
+            let (shown_after, _) = fit(after, room.saturating_sub(shown_before.width() + 1));
+            let caret_style = Style::new().fg(pal.bg).bg(pal.accent);
+            let mut after_chars = shown_after.chars();
+            let (at, rest) = match after_chars.next() {
+                Some(c) => (c.to_string(), after_chars.collect::<String>()),
+                None => (" ".to_string(), String::new()),
+            };
             Line::from(vec![
                 Span::styled(prefix, Style::new().fg(pal.warn).add_modifier(Modifier::BOLD)),
-                Span::styled(shown, Style::new().fg(pal.fg)),
-                Span::styled("█", Style::new().fg(pal.accent)),
+                Span::styled(shown_before, Style::new().fg(pal.fg)),
+                Span::styled(at, caret_style),
+                Span::styled(rest, Style::new().fg(pal.fg)),
                 Span::styled(hint, Style::new().fg(pal.dim)),
             ])
         }
@@ -382,7 +441,10 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
             Span::styled("[y/N]", Style::new().fg(pal.accent)),
         ]),
         Mode::ConfirmQuit => Line::from(vec![
-            Span::styled(" Quit without writing? Your review will be lost. ", Style::new().fg(pal.del_fg).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                " Quit without writing? Your draft is kept for next time. ",
+                Style::new().fg(pal.del_fg).add_modifier(Modifier::BOLD),
+            ),
             Span::styled("[y/N]", Style::new().fg(pal.accent)),
         ]),
         Mode::Help => Line::from(Span::styled(" press any key to close help", Style::new().fg(pal.dim))),
@@ -408,6 +470,7 @@ fn help(f: &mut Frame, pal: Palette, area: Rect) {
         ("c", "comment on line (on @@ line: whole hunk)"),
         ("x", "delete comment on line"),
         ("C", "overall note for the agent"),
+        ("  while typing", "← → Home End, ctrl-w ctrl-u ctrl-k"),
         ("", ""),
         ("t", "cycle color theme"),
         ("w", "write: stage accepted, revert rejected,"),

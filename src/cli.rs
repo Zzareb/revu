@@ -66,7 +66,11 @@ pub struct Selection {
 }
 
 /// Resolve a selection to (file, hunk) pairs. Ids may be unique prefixes (min 4 chars).
-pub fn resolve(files: &[FileDiff], ids: &[Vec<String>], sel: &Selection) -> std::result::Result<Vec<(usize, usize)>, String> {
+pub fn resolve(
+    files: &[FileDiff],
+    ids: &[Vec<String>],
+    sel: &Selection,
+) -> std::result::Result<Vec<(usize, usize)>, String> {
     let all: Vec<(usize, usize)> =
         ids.iter().enumerate().flat_map(|(f, hs)| (0..hs.len()).map(move |h| (f, h))).collect();
     if sel.all {
@@ -169,7 +173,10 @@ pub fn list(files: &[FileDiff], json_out: bool, with_diff: bool) -> i32 {
         }
     }
     if std::io::stdout().is_terminal() {
-        eprintln!("\n{n} hunk(s) in {} file(s). `revu show <id>` · `revu accept <id>` · `revu reject <id>`", files.len());
+        eprintln!(
+            "\n{n} hunk(s) in {} file(s). `revu show <id>` · `revu accept <id>` · `revu reject <id>`",
+            files.len()
+        );
     }
     0
 }
@@ -231,14 +238,18 @@ pub fn decide(
         review.decide(f, h, d);
     }
     // Whole-file changes expand to every hunk of the file; report what actually happens.
-    let affected: Vec<String> = review
+    let affected: Vec<(usize, usize)> = review
         .decisions
         .iter()
         .enumerate()
         .flat_map(|(f, ds)| ds.iter().enumerate().filter(|(_, x)| **x == d).map(move |(h, _)| (f, h)))
-        .map(|(f, h)| ids[f][h].clone())
-        .collect();
+        .collect::<Vec<_>>();
     let out = apply::apply(root, &review)?;
+    // Report only what was applied: a file whose patch failed is left as it was.
+    let (done, not_done): (Vec<_>, Vec<_>) =
+        affected.into_iter().partition(|&(f, _)| !out.failed.contains(&review.files[f].path));
+    let affected: Vec<String> = done.into_iter().map(|(f, h)| ids[f][h].clone()).collect();
+    let failed: Vec<String> = not_done.into_iter().map(|(f, h)| ids[f][h].clone()).collect();
     let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
     let action = if d == Decision::Accept { "accept" } else { "reject" };
     let branch = review.base.is_some();
@@ -247,6 +258,7 @@ pub fn decide(
             "action": action,
             "base": review.base.as_ref().map(|b| b.name.clone()),
             "hunks": affected,
+            "failed": failed,
             "staged": out.staged,
             "reverted": out.reverted,
             "backup": out.backup.as_deref().map(rel),
@@ -254,8 +266,14 @@ pub fn decide(
             "unstaged": out.unstaged,
         }));
     } else {
-        if d == Decision::Accept && branch {
-            println!("approved {} hunk(s): {} (with --base, accepted hunks stay as they are)", affected.len(), affected.join(" "));
+        if affected.is_empty() {
+            // Nothing applied; the errors below say why.
+        } else if d == Decision::Accept && branch {
+            println!(
+                "approved {} hunk(s): {} (with --base, accepted hunks stay as they are)",
+                affected.len(),
+                affected.join(" ")
+            );
         } else if d == Decision::Accept {
             println!("staged {} hunk(s): {}", affected.len(), affected.join(" "));
         } else if branch {
@@ -272,6 +290,9 @@ pub fn decide(
         for e in &out.errors {
             eprintln!("revu: error: {e}");
         }
+        if !failed.is_empty() {
+            eprintln!("revu: not applied, still pending: {}", failed.join(" "));
+        }
     }
     Ok(if out.errors.is_empty() { 0 } else { 1 })
 }
@@ -286,10 +307,16 @@ fn review_json(root: &Path, st: Option<&state::ReviewState>, live: Live, with_ma
         v["accepted"] = json!(st.accepted);
         v["rejected"] = json!(st.rejected);
         v["pending"] = json!(st.pending);
-        v["path"] = json!(state::history_path(root, &st.id).strip_prefix(root).unwrap_or(Path::new("")).display().to_string());
+        v["path"] =
+            json!(state::history_path(root, &st.id).strip_prefix(root).unwrap_or(Path::new("")).display().to_string());
         if let Some(d) = st.done_at {
             v["done_at"] = json!(d);
         }
+        if let Some(b) = &st.base {
+            v["base"] = json!(b);
+        }
+        v["files"] = json!(st.files.iter().map(|f| &f.path).collect::<Vec<_>>());
+        v["changed_files"] = json!(st.changed_files(root));
         if with_markdown && matches!(live, Live::Open | Live::Stale) {
             v["markdown"] = json!(state::markdown(root, st)?);
         }
@@ -332,6 +359,7 @@ pub fn feedback(root: &Path, done: bool, json_out: bool) -> Result<i32> {
             if live == Live::Stale {
                 print!("{STALE_BANNER}");
             }
+            print_changed(root, &st);
             print!("{}", state::markdown(root, &st)?);
             Ok(0)
         }
@@ -350,8 +378,101 @@ pub fn feedback(root: &Path, done: bool, json_out: bool) -> Result<i32> {
     }
 }
 
+/// A note listing the reviewed files whose content changed since the review.
+fn print_changed(root: &Path, st: &state::ReviewState) {
+    if let Some(changed) = st.changed_files(root).filter(|c| !c.is_empty()) {
+        let list: Vec<String> = changed.iter().map(|p| format!("`{p}`")).collect();
+        print!("> **Changed since this review:** {}\n\n", list.join(", "));
+    }
+}
+
+fn find_review(root: &Path, id: &str, json_out: bool) -> std::result::Result<state::ReviewState, i32> {
+    state::find(root, id).map_err(|e| selection_error(&e.to_string(), json_out))
+}
+
+/// Print any review from the history, with the files changed since.
+pub fn show_review(root: &Path, id: &str, json_out: bool) -> Result<i32> {
+    let st = match find_review(root, id, json_out) {
+        Ok(st) => st,
+        Err(code) => return Ok(code),
+    };
+    let standing = state::history(root)?.into_iter().find(|(s, _)| s.id == st.id).map(|(_, s)| s);
+    let status = standing.map_or("done", |s| s.as_str());
+    if json_out {
+        let mut v = review_json(root, Some(&st), Live::Done, false)?;
+        v["status"] = json!(status);
+        v["markdown"] = json!(state::markdown(root, &st)?);
+        print_json(&v);
+        return Ok(0);
+    }
+    println!("> Review {} ({status}, written {}).\n", st.id, state::ago(st.created));
+    print_changed(root, &st);
+    print!("{}", state::markdown(root, &st)?);
+    Ok(0)
+}
+
+/// Make an earlier review the open one again.
+pub fn reopen(root: &Path, id: &str, json_out: bool) -> Result<i32> {
+    if let Err(code) = find_review(root, id, json_out) {
+        return Ok(code);
+    }
+    let st = state::reopen(root, id)?;
+    let (_, live) = state::live(root)?;
+    if json_out {
+        print_json(&review_json(root, Some(&st), live, false)?);
+    } else {
+        println!("revu: review {} is open again ({}). Read it with `revu feedback`.", st.id, live.as_str());
+    }
+    Ok(0)
+}
+
+/// Every review written in this repo, newest first.
+pub fn history(root: &Path, json_out: bool) -> Result<i32> {
+    let all = state::history(root)?;
+    if json_out {
+        let reviews: Vec<Value> = all
+            .iter()
+            .map(|(st, standing)| {
+                let mut v = review_json(root, Some(st), Live::Done, false)?;
+                v["status"] = json!(standing.as_str());
+                Ok(v)
+            })
+            .collect::<Result<_>>()?;
+        print_json(&json!({ "reviews": reviews }));
+        return Ok(0);
+    }
+    if all.is_empty() {
+        println!("No reviews yet. A person writes one by running `revu` and pressing w.");
+        return Ok(0);
+    }
+    for (st, standing) in &all {
+        let changed = match st.changed_files(root) {
+            None => "files: unknown".to_string(),
+            Some(c) if c.is_empty() => format!("{} file(s), none changed since", st.files.len()),
+            Some(c) => format!("{} file(s), {} changed since: {}", st.files.len(), c.len(), c.join(", ")),
+        };
+        let base = st.base.as_ref().map(|b| format!(" vs {b}")).unwrap_or_default();
+        println!(
+            "{}  {:<8} {:>8}{base}  {}✓ {}✗ {}○  {changed}",
+            st.id,
+            standing.as_str(),
+            state::ago(st.created),
+            st.accepted,
+            st.rejected,
+            st.pending
+        );
+    }
+    Ok(0)
+}
+
 /// One-shot overview of pending changes and the review state.
-pub fn status(root: &Path, files: &[FileDiff], json_out: bool, base: Option<&Base>) -> Result<i32> {
+pub fn status(
+    root: &Path,
+    files: &[FileDiff],
+    json_out: bool,
+    base: Option<&Base>,
+    conflicts: &[String],
+) -> Result<i32> {
     let hunks: usize = files.iter().map(|f| f.hunks.len()).sum();
     let (st, live) = state::live(root)?;
     if json_out {
@@ -361,13 +482,20 @@ pub fn status(root: &Path, files: &[FileDiff], json_out: bool, base: Option<&Bas
                 "hunks": hunks,
                 "base": base.map(|b| b.name.clone()),
                 "merge_base": base.map(|b| b.merge_base.clone()),
+                "conflicts": conflicts,
             },
             "review": review_json(root, st.as_ref(), live, false)?,
         }));
         return Ok(0);
     }
     match base {
-        Some(b) => println!("changes: {} file(s), {hunks} hunk(s) on {} since {} ({})", files.len(), b.branch, b.name, b.short()),
+        Some(b) => println!(
+            "changes: {} file(s), {hunks} hunk(s) on {} since {} ({})",
+            files.len(),
+            b.branch,
+            b.name,
+            b.short()
+        ),
         None => println!("changes: {} file(s), {hunks} hunk(s) not staged", files.len()),
     }
     let line = match (&st, live) {
@@ -385,6 +513,13 @@ pub fn status(root: &Path, files: &[FileDiff], json_out: bool, base: Option<&Bas
         (Some(st), Live::Done) => format!("done ({})", state::ago(st.done_at.unwrap_or(st.created))),
         _ => "none".into(),
     };
+    if !conflicts.is_empty() {
+        println!(
+            "conflicts: {} unmerged file(s): {}. Resolve them before reviewing.",
+            conflicts.len(),
+            conflicts.join(", ")
+        );
+    }
     println!("review:  {line}");
     Ok(0)
 }
