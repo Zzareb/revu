@@ -179,3 +179,75 @@ fn merge_conflicts_stop_the_review_with_a_clear_message() {
     let st = json(root, &["status", "--json"]);
     assert_eq!(st["changes"]["conflicts"], serde_json::json!(["seed.txt"]));
 }
+
+fn numbered(n: usize) -> String {
+    (1..=n).map(|i| format!("{i}\n")).collect()
+}
+
+#[test]
+fn zero_context_hunks_can_be_accepted_and_rejected() {
+    let tmp = repo();
+    let root = tmp.path();
+    fs::write(root.join("f.txt"), numbered(30)).unwrap();
+    commit_all(root);
+    fs::write(root.join("f.txt"), numbered(30).replace("\n5\n", "\nfive\n").replace("\n20\n", "\ntwenty\n")).unwrap();
+    let list = json(root, &["-U0", "list", "--json"]);
+    let ids: Vec<&str> = list["hunks"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), 2);
+    let (code, _, err) = revu(root, &["-U0", "reject", ids[0]]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = revu(root, &["-U0", "accept", ids[1]]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(fs::read_to_string(root.join("f.txt")).unwrap(), numbered(30).replace("\n20\n", "\ntwenty\n"));
+    assert!(git(root, &["diff", "--cached"]).contains("+twenty"));
+    assert_eq!(git(root, &["diff"]), "");
+}
+
+#[test]
+fn rejecting_a_submodule_fails_instead_of_pretending() {
+    let tmp = repo();
+    let root = tmp.path();
+    let sub = root.join("sub-src");
+    fs::create_dir(&sub).unwrap();
+    git(&sub, &["init", "-q"]);
+    git(&sub, &["config", "user.email", "t@example.com"]);
+    git(&sub, &["config", "user.name", "t"]);
+    for n in ["1", "2"] {
+        fs::write(sub.join("s"), n).unwrap();
+        git(&sub, &["add", "."]);
+        git(&sub, &["commit", "-qm", n]);
+    }
+    git(root, &["-c", "protocol.file.allow=always", "submodule", "-q", "add", "./sub-src", "sm"]);
+    git(root, &["commit", "-qm", "sub"]);
+    git(&root.join("sm"), &["checkout", "-q", "HEAD~1"]);
+    let list = json(root, &["list", "--json"]);
+    let sm: Vec<&Value> = list["hunks"].as_array().unwrap().iter().filter(|h| h["file"] == "sm").collect();
+    assert_eq!(sm[0]["kind"], "submodule");
+    let (code, _, err) = revu(root, &["reject", "--file", "sm"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("git submodule update"), "{err}");
+    // Accepting stages the new commit pointer.
+    let (code, _, err) = revu(root, &["accept", "--file", "sm"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(git(root, &["diff", "--cached", "--name-only"]).contains("sm"));
+}
+
+#[test]
+fn a_failed_reject_leaves_accepted_hunks_of_the_file_unstaged() {
+    let tmp = repo();
+    let root = tmp.path();
+    fs::write(root.join("f.txt"), numbered(40)).unwrap();
+    commit_all(root);
+    let edited = numbered(40).replace("\n3\n", "\nthree\n").replace("\n30\n", "\nthirty\n");
+    fs::write(root.join("f.txt"), &edited).unwrap();
+    let files = revu::diff::load(root, &[], true, 3).unwrap();
+    let mut review = revu::review::Review::new(files);
+    review.decide(0, 0, revu::review::Decision::Accept);
+    review.decide(0, 1, revu::review::Decision::Reject);
+    // The rejected hunk no longer matches the file.
+    fs::write(root.join("f.txt"), edited.replace("thirty", "THIRTY")).unwrap();
+    let out = revu::apply::apply(root, &review).unwrap();
+    assert_eq!(out.failed, vec!["f.txt".to_string()]);
+    assert_eq!(out.staged, 0);
+    assert_eq!(git(root, &["diff", "--cached"]), "");
+}

@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- `-U0`: accepting and rejecting zero-context hunks failed (`git apply` needs `--unidiff-zero`).
+- `revu feedback --done` could close a review written while the agent worked on an earlier one. `revu feedback` now
+  prints the review id; `--done <id>` closes only that review, and `--done` without an id refuses a review that
+  `revu feedback` never printed (exit code 4).
+- Rejecting a submodule reported success and did nothing. Submodules are now their own kind: accepting stages the new
+  commit, rejecting fails with the `git submodule update` command to run.
+- A file whose rejected hunks could not be reverted kept its accepted hunks staged while revu reported it untouched.
+  The revert is now checked first, so the file is left exactly as it was.
+- A draft that could not be saved (disk full, read-only `.revu/`) ended the reviewer and lost the review; it is now a
+  warning. Decisions on files that could not be applied are kept as a draft for the next `revu`.
+- `--since-review` stopped working after `git gc` pruned the review's snapshot; snapshots are now kept under
+  `refs/revu/<id>`.
+
+### Changed
+- `revu status` and `revu feedback` skip the full working-tree snapshot when a reviewed file already changed.
+- Rust 1.88 or newer is required (`rust-version` in Cargo.toml, checked by install.sh and CI).
+
 ## 0.4.0
 
 ### Added

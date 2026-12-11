@@ -95,7 +95,7 @@ fn history_lists_reviews_with_the_files_changed_since() {
     let root = tmp.path();
     let r = Review::new(diff::load(root, &[], true, 3).unwrap());
     let first = apply::write(root, &r, false).unwrap().review.unwrap();
-    assert_eq!(revu(root, &["feedback", "--done"]).0, 0);
+    assert_eq!(revu(root, &["feedback", "--done", &first.id]).0, 0);
     // The ids are seconds; make sure the second review sorts after the first.
     std::thread::sleep(Duration::from_millis(1100));
     let mut r = Review::new(diff::load(root, &[], true, 3).unwrap());

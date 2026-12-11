@@ -42,6 +42,10 @@ pub struct ReviewState {
     /// was written, to tell which files changed since.
     #[serde(default)]
     pub files: Vec<Stamp>,
+    /// Set once `revu feedback` printed this review (to the agent), so
+    /// `revu feedback --done` cannot close a review nobody has read.
+    #[serde(default)]
+    pub read: bool,
 }
 
 impl ReviewState {
@@ -144,6 +148,24 @@ pub fn fingerprint(root: &Path) -> Result<String> {
     Ok(tree)
 }
 
+/// Keep a review's snapshot from `git gc`: an unreferenced tree is pruned
+/// after a couple of weeks, and `--since-review` needs it. The ref
+/// `refs/revu/<id>` points at a commit of that tree; normal pushes skip it.
+/// Best effort: a failure only means the snapshot may be collected later.
+pub fn pin_snapshot(root: &Path, id: &str, tree: &str) {
+    let commit = git(root)
+        .args(["commit-tree", tree, "-m", &format!("revu review {id}")])
+        .env("GIT_AUTHOR_NAME", "revu")
+        .env("GIT_AUTHOR_EMAIL", "revu@localhost")
+        .env("GIT_COMMITTER_NAME", "revu")
+        .env("GIT_COMMITTER_EMAIL", "revu@localhost")
+        .output();
+    if let Some(out) = commit.ok().filter(|o| o.status.success()) {
+        let c = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let _ = git_out(root, &["update-ref", &format!("refs/revu/{id}"), &c]);
+    }
+}
+
 fn state_path(root: &Path) -> PathBuf {
     dir(root).join("state.json")
 }
@@ -187,6 +209,10 @@ pub fn live(root: &Path) -> Result<(Option<ReviewState>, Live)> {
     let Some(st) = load(root)? else { return Ok((None, Live::None)) };
     let l = match st.status {
         Status::Done => Live::Done,
+        // The per-file stamps are cheap (no file is read unless its mtime
+        // moved): a reviewed file that changed settles it without the full
+        // working-tree snapshot, which hashes every file.
+        Status::Open if st.changed_files(root).is_some_and(|c| !c.is_empty()) => Live::Stale,
         Status::Open if fingerprint(root)? != st.fingerprint => Live::Stale,
         Status::Open => Live::Open,
     };
@@ -227,9 +253,21 @@ pub fn record(
         pending: counts.2,
         base: base.map(str::to_string),
         files,
+        read: false,
     };
+    pin_snapshot(root, &st.id, &st.fingerprint);
     save(root, &st)?;
     Ok(st)
+}
+
+/// Note that the open review was printed by `revu feedback`.
+pub fn mark_read(root: &Path, st: &ReviewState) -> Result<()> {
+    if st.read || st.status != Status::Open {
+        return Ok(());
+    }
+    let mut st = st.clone();
+    st.read = true;
+    save(root, &st)
 }
 
 /// Close the latest review. Errors if there is no open review.
@@ -302,6 +340,7 @@ pub fn history(root: &Path) -> Result<Vec<(ReviewState, Standing)>> {
                     pending: 0,
                     base: None,
                     files: Vec::new(),
+                    read: false,
                 },
             },
         };
@@ -334,8 +373,10 @@ pub fn reopen(root: &Path, id: &str) -> Result<ReviewState> {
     let mut st = find(root, id)?;
     st.status = Status::Open;
     st.done_at = None;
+    st.read = false;
     if st.fingerprint.is_empty() {
         st.fingerprint = fingerprint(root)?;
+        pin_snapshot(root, &st.id, &st.fingerprint);
     }
     fs::write(feedback_path(root), markdown(root, &st)?)?;
     save(root, &st)?;
