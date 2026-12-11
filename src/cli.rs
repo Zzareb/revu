@@ -267,6 +267,7 @@ pub fn decide(
             "backup": out.backup.as_deref().map(rel),
             "errors": out.errors,
             "unstaged": out.unstaged,
+            "undo": out.undo,
         }));
     } else {
         if affected.is_empty() {
@@ -287,6 +288,9 @@ pub fn decide(
         if let Some(b) = &out.backup {
             println!("original diff saved: {}", rel(b));
         }
+        if out.undo.is_some() {
+            println!("undo with: revu undo");
+        }
         for p in &out.unstaged {
             eprintln!("revu: warning: {}", apply::unstaged_note(p));
         }
@@ -298,6 +302,50 @@ pub fn decide(
         }
     }
     Ok(if out.errors.is_empty() { 0 } else { 1 })
+}
+
+/// Undo the last change revu made, or list them.
+pub fn undo(root: &Path, list: bool, force: bool, json_out: bool) -> Result<i32> {
+    if list {
+        let all = crate::undo::list(root)?;
+        if json_out {
+            let v: Vec<Value> = all
+                .iter()
+                .map(|e| json!({ "id": e.id, "created": e.created, "command": e.command, "files": e.paths, "undone": e.undone }))
+                .collect();
+            print_json(&json!({ "changes": v }));
+        } else if all.is_empty() {
+            println!("Nothing to undo yet.");
+        } else {
+            for e in &all {
+                let state = if e.undone { "undone" } else { "      " };
+                println!("{}  {state}  {:>8}  {}  ({} file(s))", e.id, state::ago(e.created), e.command, e.paths.len());
+            }
+        }
+        return Ok(0);
+    }
+    match crate::undo::undo(root, force) {
+        Ok(u) => {
+            if json_out {
+                print_json(
+                    &json!({ "undone": u.entry.command, "id": u.entry.id, "files": u.entry.paths, "forced": u.forced }),
+                );
+            } else {
+                println!("revu: undid `{}`: {} file(s) are back as they were.", u.entry.command, u.entry.paths.len());
+                for p in &u.entry.paths {
+                    println!("  {p}");
+                }
+                if !u.forced.is_empty() {
+                    println!("  edits made since were overwritten; copies are in .revu/trash/undo-{}/", u.entry.id);
+                }
+            }
+            Ok(0)
+        }
+        Err(e) => {
+            report_error(&e.to_string(), json_out);
+            Ok(1)
+        }
+    }
 }
 
 fn review_json(root: &Path, st: Option<&state::ReviewState>, live: Live, with_markdown: bool) -> Result<Value> {
@@ -319,6 +367,8 @@ fn review_json(root: &Path, st: Option<&state::ReviewState>, live: Live, with_ma
             v["base"] = json!(b);
         }
         v["files"] = json!(st.files.iter().map(|f| &f.path).collect::<Vec<_>>());
+        v["items"] = json!(st.items);
+        v["replies"] = json!(st.replies);
         v["changed_files"] = json!(st.changed_files(root));
         if with_markdown && matches!(live, Live::Open | Live::Stale) {
             v["markdown"] = json!(state::markdown(root, st)?);
@@ -377,11 +427,55 @@ pub fn done(root: &Path, id: Option<&str>, json_out: bool) -> Result<i32> {
         }
         _ => {}
     }
+    let unanswered = (1..=st.items.len()).filter(|i| !st.replies.contains_key(i)).count();
+    if !st.replies.is_empty() && unanswered > 0 && !json_out {
+        eprintln!("revu: note: {unanswered} item(s) of review {} have no reply (`revu reply <n> ...`).", st.id);
+    }
     let st = state::mark_done(root)?;
     if json_out {
         print_json(&review_json(root, Some(&st), Live::Done, false)?);
     } else {
         println!("revu: review {} marked done.", st.id);
+    }
+    Ok(0)
+}
+
+/// Answer item `n` of the open review (or of review `id`).
+pub fn reply(root: &Path, n: usize, text: &str, id: Option<&str>, json_out: bool) -> Result<i32> {
+    let st = match id {
+        Some(id) => match find_review(root, id, json_out) {
+            Ok(st) => st,
+            Err(code) => return Ok(code),
+        },
+        None => match state::load(root)? {
+            Some(st) if st.status == state::Status::Open => st,
+            _ => {
+                report_error("no open review to reply to (pass --id for an earlier one)", json_out);
+                return Ok(EXIT_NO_REVIEW);
+            }
+        },
+    };
+    if text.trim().is_empty() {
+        report_error("the reply is empty", json_out);
+        return Ok(EXIT_SELECTION);
+    }
+    let st = match state::reply(root, &st, n, text) {
+        Ok(st) => st,
+        Err(e) => {
+            report_error(&e.to_string(), json_out);
+            return Ok(EXIT_SELECTION);
+        }
+    };
+    let left: Vec<usize> = (1..=st.items.len()).filter(|i| !st.replies.contains_key(i)).collect();
+    if json_out {
+        print_json(
+            &json!({ "id": st.id, "item": n, "replied": st.replies.len(), "items": st.items.len(), "unanswered": left }),
+        );
+    } else if left.is_empty() {
+        println!("revu: replied to item {n} of review {}; every item has a reply.", st.id);
+    } else {
+        let left: Vec<String> = left.iter().map(usize::to_string).collect();
+        println!("revu: replied to item {n} of review {}; still unanswered: {}.", st.id, left.join(", "));
     }
     Ok(0)
 }
@@ -410,6 +504,7 @@ pub fn feedback(root: &Path, json_out: bool) -> Result<i32> {
             );
             print_changed(root, &st);
             print!("{}", state::markdown(root, &st)?);
+            print!("{}", state::replies_markdown(&st));
             Ok(0)
         }
         (Live::Done, Some(st)) => {
@@ -457,6 +552,7 @@ pub fn show_review(root: &Path, id: &str, json_out: bool) -> Result<i32> {
     println!("> Review {} ({status}, written {}).\n", st.id, state::ago(st.created));
     print_changed(root, &st);
     print!("{}", state::markdown(root, &st)?);
+    print!("{}", state::replies_markdown(&st));
     Ok(0)
 }
 
@@ -501,8 +597,13 @@ pub fn history(root: &Path, json_out: bool) -> Result<i32> {
             Some(c) => format!("{} file(s), {} changed since: {}", st.files.len(), c.len(), c.join(", ")),
         };
         let base = st.base.as_ref().map(|b| format!(" vs {b}")).unwrap_or_default();
+        let replies = if st.replies.is_empty() {
+            String::new()
+        } else {
+            format!("  {}/{} replied", st.replies.len(), st.items.len())
+        };
         println!(
-            "{}  {:<8} {:>8}{base}  {}✓ {}✗ {}○  {changed}",
+            "{}  {:<8} {:>8}{base}  {}✓ {}✗ {}○  {changed}{replies}",
             st.id,
             standing.as_str(),
             state::ago(st.created),

@@ -46,6 +46,13 @@ pub struct ReviewState {
     /// `revu feedback --done` cannot close a review nobody has read.
     #[serde(default)]
     pub read: bool,
+    /// Titles of the numbered items of the review (overall note, rejected
+    /// changes, comments), in order: item `n` is `items[n - 1]`.
+    #[serde(default)]
+    pub items: Vec<String>,
+    /// The agent's answers, by item number (`revu reply <n> <text>`).
+    #[serde(default)]
+    pub replies: std::collections::BTreeMap<usize, String>,
 }
 
 impl ReviewState {
@@ -153,8 +160,13 @@ pub fn fingerprint(root: &Path) -> Result<String> {
 /// `refs/revu/<id>` points at a commit of that tree; normal pushes skip it.
 /// Best effort: a failure only means the snapshot may be collected later.
 pub fn pin_snapshot(root: &Path, id: &str, tree: &str) {
+    pin(root, &format!("refs/revu/{id}"), tree, &format!("revu review {id}"));
+}
+
+/// Point `refname` at a commit of `tree`, so git keeps the tree. Best effort.
+pub fn pin(root: &Path, refname: &str, tree: &str, message: &str) {
     let commit = git(root)
-        .args(["commit-tree", tree, "-m", &format!("revu review {id}")])
+        .args(["commit-tree", tree, "-m", message])
         .env("GIT_AUTHOR_NAME", "revu")
         .env("GIT_AUTHOR_EMAIL", "revu@localhost")
         .env("GIT_COMMITTER_NAME", "revu")
@@ -162,7 +174,7 @@ pub fn pin_snapshot(root: &Path, id: &str, tree: &str) {
         .output();
     if let Some(out) = commit.ok().filter(|o| o.status.success()) {
         let c = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let _ = git_out(root, &["update-ref", &format!("refs/revu/{id}"), &c]);
+        let _ = git_out(root, &["update-ref", refname, &c]);
     }
 }
 
@@ -228,6 +240,7 @@ pub fn record(
     counts: (usize, usize, usize),
     base: Option<&str>,
     files: Vec<Stamp>,
+    items: Vec<String>,
 ) -> Result<ReviewState> {
     let d = ensure_dir(root)?;
     fs::create_dir_all(d.join("history"))?;
@@ -254,10 +267,44 @@ pub fn record(
         base: base.map(str::to_string),
         files,
         read: false,
+        items,
+        replies: Default::default(),
     };
     pin_snapshot(root, &st.id, &st.fingerprint);
     save(root, &st)?;
     Ok(st)
+}
+
+/// Record the agent's answer to item `n` of review `st` (replacing an earlier one).
+pub fn reply(root: &Path, st: &ReviewState, n: usize, text: &str) -> Result<ReviewState> {
+    if st.items.is_empty() {
+        bail!("review {} has no numbered items to answer", st.id);
+    }
+    if n == 0 || n > st.items.len() {
+        bail!("review {} has items 1 to {}; there is no item {n}", st.id, st.items.len());
+    }
+    let mut st = st.clone();
+    st.replies.insert(n, text.trim().to_string());
+    // The current review is in state.json too; others only in history.
+    if load(root)?.is_some_and(|c| c.id == st.id) {
+        save(root, &st)?;
+    } else {
+        write_atomic(&meta_path(root, &st.id), &st)?;
+    }
+    Ok(st)
+}
+
+/// Markdown listing every item with the agent's answer, if any.
+pub fn replies_markdown(st: &ReviewState) -> String {
+    if st.replies.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("\n## Agent replies\n\n");
+    for (i, title) in st.items.iter().enumerate() {
+        let answer = st.replies.get(&(i + 1)).map_or("_no reply yet_", String::as_str);
+        s.push_str(&format!("{}. {title}: {answer}\n", i + 1));
+    }
+    s
 }
 
 /// Note that the open review was printed by `revu feedback`.
@@ -341,6 +388,8 @@ pub fn history(root: &Path) -> Result<Vec<(ReviewState, Standing)>> {
                     base: None,
                     files: Vec::new(),
                     read: false,
+                    items: Vec::new(),
+                    replies: Default::default(),
                 },
             },
         };

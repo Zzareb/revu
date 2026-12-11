@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+- `revu undo`: puts back the files of the last accept, reject or write, in the working tree and the index. Refuses
+  when they were edited since unless `--force` (their content is copied to `.revu/trash/` first). `--list` shows
+  what can be undone.
+- Decide lines, not just hunks: press `v` on a line, move, then `a`, `r` or `u` to decide only the selected lines.
+  The hunk shows `BY LINE` and each changed line its own mark; writing stages and reverts exactly those lines.
+- Comments on several lines: `v`, move, then `c`.
+- Numbered review items and agent replies: `revu reply <n> "what I did"` answers an item; the reviewer shows the
+  answers (press `i`), as do `revu feedback`, `revu feedback --id` and `revu history`.
+- `.revu.toml` (and `~/.config/revu/config.toml`): `theme`, `context`, `ignore` (files never shown nor changed;
+  `--no-ignore` shows them) and `accept` (files accepted in advance in the reviewer).
+
 ### Fixed
 - `-U0`: accepting and rejecting zero-context hunks failed (`git apply` needs `--unidiff-zero`).
 - `revu feedback --done` could close a review written while the agent worked on an earlier one. `revu feedback` now

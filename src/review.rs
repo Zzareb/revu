@@ -1,6 +1,6 @@
 //! Review state: decisions and comments, independent of the UI.
 
-use crate::diff::{Base, FileDiff};
+use crate::diff::{Base, FileDiff, LineKind};
 use crate::stamp::{self, Stamp};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -10,6 +10,8 @@ pub enum Decision {
     Pending,
     Accept,
     Reject,
+    /// Some lines accepted or rejected and others not: see `Review::lines`.
+    Mixed,
 }
 
 /// (file, hunk, line within hunk); `None` line means a comment on the hunk itself.
@@ -33,12 +35,27 @@ pub struct Review {
     /// The files as they were when the review was loaded. When set, decisions
     /// on a file that changed since are not applied.
     pub stamps: Vec<Stamp>,
+    /// Per-line decisions of `Mixed` hunks, one per line of the hunk (only
+    /// those of added and removed lines matter).
+    pub lines: BTreeMap<(usize, usize), Vec<Decision>>,
+    /// Comments that cover several lines: the comment is keyed on the last
+    /// line, and this maps its key to the first line.
+    pub ranges: BTreeMap<CommentKey, usize>,
 }
 
 impl Review {
     pub fn new(files: Vec<FileDiff>) -> Self {
         let decisions = files.iter().map(|f| vec![Decision::Pending; f.hunks.len()]).collect();
-        Review { files, decisions, comments: BTreeMap::new(), note: String::new(), base: None, stamps: Vec::new() }
+        Review {
+            files,
+            decisions,
+            comments: BTreeMap::new(),
+            note: String::new(),
+            base: None,
+            stamps: Vec::new(),
+            lines: BTreeMap::new(),
+            ranges: BTreeMap::new(),
+        }
     }
 
     /// Stamp every file of the review as it is now.
@@ -46,17 +63,94 @@ impl Review {
         self.stamps = stamp::take_all(root, self.files.iter().map(|f| f.path.as_str()));
     }
 
-    /// (accepted, rejected, pending) hunk counts.
+    /// (accepted, rejected, pending) hunk counts. A hunk decided line by line
+    /// counts as pending while any of its changed lines is, else as rejected
+    /// when any line is rejected, else as accepted.
     pub fn counts(&self) -> (usize, usize, usize) {
         let mut c = (0, 0, 0);
-        for d in self.decisions.iter().flatten() {
-            match d {
-                Decision::Accept => c.0 += 1,
-                Decision::Reject => c.1 += 1,
-                Decision::Pending => c.2 += 1,
+        for (f, ds) in self.decisions.iter().enumerate() {
+            for (h, d) in ds.iter().enumerate() {
+                match self.summary(f, h, *d) {
+                    Decision::Accept => c.0 += 1,
+                    Decision::Reject => c.1 += 1,
+                    _ => c.2 += 1,
+                }
             }
         }
         c
+    }
+
+    fn summary(&self, f: usize, h: usize, d: Decision) -> Decision {
+        if d != Decision::Mixed {
+            return d;
+        }
+        let ds = self.change_decisions(f, h);
+        if ds.contains(&Decision::Pending) {
+            Decision::Pending
+        } else if ds.contains(&Decision::Reject) {
+            Decision::Reject
+        } else {
+            Decision::Accept
+        }
+    }
+
+    /// Decisions of the added and removed lines of a hunk.
+    fn change_decisions(&self, f: usize, h: usize) -> Vec<Decision> {
+        let lines = self.line_decisions(f, h);
+        self.files[f].hunks[h]
+            .lines
+            .iter()
+            .zip(lines)
+            .filter(|(l, _)| matches!(l.kind, LineKind::Add | LineKind::Del))
+            .map(|(_, d)| d)
+            .collect()
+    }
+
+    /// The decision of every line of a hunk.
+    pub fn line_decisions(&self, f: usize, h: usize) -> Vec<Decision> {
+        match self.lines.get(&(f, h)) {
+            Some(ds) => ds.clone(),
+            None => vec![self.decisions[f][h]; self.files[f].hunks[h].lines.len()],
+        }
+    }
+
+    /// Whether a hunk can be decided line by line (not a whole-file change).
+    pub fn splittable(&self, f: usize) -> bool {
+        !self.files[f].whole_file()
+    }
+
+    /// Decide lines `from..=to` of a hunk. Whole-file changes are decided as a whole.
+    pub fn decide_lines(&mut self, f: usize, h: usize, from: usize, to: usize, d: Decision) {
+        if !self.splittable(f) {
+            return self.decide(f, h, d);
+        }
+        let mut ds = self.line_decisions(f, h);
+        for x in ds.iter_mut().take(to + 1).skip(from) {
+            *x = d;
+        }
+        self.set_lines(f, h, ds);
+    }
+
+    /// Set per-line decisions, collapsing to a plain hunk decision when every
+    /// changed line agrees.
+    pub fn set_lines(&mut self, f: usize, h: usize, ds: Vec<Decision>) {
+        let kinds = &self.files[f].hunks[h].lines;
+        let changed: Vec<Decision> = kinds
+            .iter()
+            .zip(&ds)
+            .filter(|(l, _)| matches!(l.kind, LineKind::Add | LineKind::Del))
+            .map(|(_, d)| *d)
+            .collect();
+        match changed.first() {
+            Some(first) if changed.iter().any(|d| d != first) => {
+                self.decisions[f][h] = Decision::Mixed;
+                self.lines.insert((f, h), ds);
+            }
+            first => {
+                self.decisions[f][h] = first.copied().unwrap_or(Decision::Pending);
+                self.lines.remove(&(f, h));
+            }
+        }
     }
 
     pub fn dirty(&self) -> bool {
@@ -70,15 +164,21 @@ impl Review {
             self.decide_file(file, d);
         } else {
             self.decisions[file][hunk] = d;
+            self.lines.remove(&(file, hunk));
         }
     }
 
     pub fn decide_file(&mut self, file: usize, d: Decision) {
         self.decisions[file].iter_mut().for_each(|x| *x = d);
+        self.lines.retain(|(f, _), _| *f != file);
     }
 
     pub fn file_status(&self, file: usize) -> FileStatus {
-        let ds = &self.decisions[file];
+        let ds: Vec<Decision> =
+            self.decisions[file].iter().enumerate().map(|(h, d)| self.summary(file, h, *d)).collect();
+        if self.decisions[file].contains(&Decision::Mixed) {
+            return FileStatus::Mixed;
+        }
         if ds.iter().all(|d| *d == Decision::Accept) {
             FileStatus::Accepted
         } else if ds.iter().all(|d| *d == Decision::Reject) {

@@ -22,6 +22,8 @@ pub enum Mode {
     Help,
     ConfirmWrite,
     ConfirmQuit,
+    /// The agent's answers to the last review.
+    Replies,
 }
 
 /// Which pane receives movement keys.
@@ -30,6 +32,9 @@ pub enum Focus {
     Diff,
     Files,
 }
+
+/// An item of the last review and the agent's answer to it, if any.
+pub type Reply = (String, Option<String>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
@@ -55,6 +60,12 @@ pub struct App {
     pub hl: Highlighter,
     /// Set when an earlier review is still open; writing replaces it (it stays in history).
     pub open_review: Option<String>,
+    /// Start of a line selection (`v`): file, hunk, line.
+    pub anchor: Option<(usize, usize, usize)>,
+    /// First line of the comment being typed, when it covers a selection.
+    pending_range: Option<usize>,
+    /// The agent's answers to the last review: its id, then each item and its answer.
+    pub replies: Option<(String, Vec<Reply>)>,
     cache: HashMap<usize, Rc<Vec<Vec<Spans>>>>,
 }
 
@@ -75,6 +86,9 @@ impl App {
             message: None,
             hl,
             open_review: None,
+            anchor: None,
+            pending_range: None,
+            replies: None,
             cache: HashMap::new(),
         }
     }
@@ -106,6 +120,22 @@ impl App {
         }
     }
 
+    /// The selected lines (file, hunk, first, last), from the anchor to the
+    /// cursor, kept within the anchor's hunk.
+    pub fn selection(&self) -> Option<(usize, usize, usize, usize)> {
+        let (f, h, a) = self.anchor?;
+        if f != self.file {
+            return None;
+        }
+        let last = self.review.files[f].hunks[h].lines.len().saturating_sub(1);
+        let c = match self.current_row() {
+            Row::Line(ch, l) if ch == h => l,
+            Row::Line(ch, _) | Row::Header(ch) if ch > h => last,
+            _ => 0,
+        };
+        Some((f, h, a.min(c), a.max(c)))
+    }
+
     fn header_row(&self, file: usize, hunk: usize) -> usize {
         self.review.files[file].hunks[..hunk].iter().map(|h| h.lines.len() + 1).sum()
     }
@@ -122,9 +152,15 @@ impl App {
     pub fn comment_target_label(&self, key: CommentKey) -> String {
         let (f, h, l) = key;
         let file = &self.review.files[f];
-        match l {
-            Some(l) => format!("{} {}", file.path, line_label(&file.hunks[h].lines[l])),
-            None => format!("{} hunk {}", file.path, h + 1),
+        match (l, self.pending_range) {
+            (Some(l), Some(start)) => format!(
+                "{} {} to {}",
+                file.path,
+                line_label(&file.hunks[h].lines[start]),
+                line_label(&file.hunks[h].lines[l])
+            ),
+            (Some(l), None) => format!("{} {}", file.path, line_label(&file.hunks[h].lines[l])),
+            (None, _) => format!("{} hunk {}", file.path, h + 1),
         }
     }
 
@@ -192,6 +228,22 @@ impl App {
     }
 
     fn decide(&mut self, d: Decision) {
+        if let Some((f, h, from, to)) = self.selection() {
+            self.anchor = None;
+            if !self.review.splittable(f) {
+                self.message = Some("This change can only be decided as a whole file.".into());
+                return;
+            }
+            self.review.decide_lines(f, h, from, to, d);
+            let what = match d {
+                Decision::Accept => "accepted",
+                Decision::Reject => "rejected",
+                _ => "reset",
+            };
+            self.message =
+                Some(format!("Lines {}–{} {what}; the rest of the hunk keeps its decision.", from + 1, to + 1));
+            return;
+        }
         let h = self.current_hunk();
         self.review.decide(self.file, h, d);
         self.advance(h);
@@ -213,11 +265,18 @@ impl App {
             Mode::Normal => return self.normal_key(key, ctrl),
             Mode::Comment(k) => {
                 if let Some(text) = self.edit_input(key, ctrl) {
+                    self.review.ranges.remove(&k);
                     if text.trim().is_empty() {
                         self.review.comments.remove(&k);
                     } else {
                         self.review.comments.insert(k, text.trim().to_string());
+                        if let Some(start) = self.pending_range {
+                            self.review.ranges.insert(k, start);
+                        }
                     }
+                    self.pending_range = None;
+                } else if self.mode == Mode::Normal {
+                    self.pending_range = None;
                 }
             }
             Mode::Note => {
@@ -225,7 +284,7 @@ impl App {
                     self.review.note = text.trim().to_string();
                 }
             }
-            Mode::Help => self.mode = Mode::Normal,
+            Mode::Help | Mode::Replies => self.mode = Mode::Normal,
             Mode::ConfirmWrite => {
                 self.mode = Mode::Normal;
                 if matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter) {
@@ -393,7 +452,27 @@ impl App {
             KeyCode::Char('u') if ctrl => self.set_cursor(c - half),
             KeyCode::PageDown => self.set_cursor(c + half * 2),
             KeyCode::PageUp => self.set_cursor(c - half * 2),
+            KeyCode::Esc if self.anchor.is_some() => self.anchor = None,
             KeyCode::Char('q') | KeyCode::Esc => return self.quit_or_confirm(),
+            KeyCode::Char('v') => {
+                self.anchor = match (self.anchor, self.current_row()) {
+                    (None, Row::Line(h, l)) => {
+                        self.message = Some(
+                            "Selecting lines: move, then a/r/u to decide them or c to comment. Esc cancels.".into(),
+                        );
+                        Some((self.file, h, l))
+                    }
+                    (None, Row::Header(_)) => {
+                        self.message = Some("Move to a line to start a selection.".into());
+                        None
+                    }
+                    (Some(_), _) => None,
+                };
+            }
+            KeyCode::Char('i') => match &self.replies {
+                Some(_) => self.mode = Mode::Replies,
+                None => self.message = Some("The agent has not replied to the last review.".into()),
+            },
             KeyCode::Char('j') | KeyCode::Down => self.set_cursor(c + 1),
             KeyCode::Char('k') | KeyCode::Up => self.set_cursor(c - 1),
             KeyCode::Char('g') | KeyCode::Home => self.set_cursor(0),
@@ -405,6 +484,7 @@ impl App {
             KeyCode::Tab | KeyCode::BackTab => self.focus = Focus::Files,
             KeyCode::Char('a') => self.decide(Decision::Accept),
             KeyCode::Char('r') => self.decide(Decision::Reject),
+            KeyCode::Char('u') if self.anchor.is_some() => self.decide(Decision::Pending),
             KeyCode::Char('u') => {
                 let h = self.current_hunk();
                 self.review.decide(self.file, h, Decision::Pending);
@@ -416,11 +496,23 @@ impl App {
                 self.advance(last);
             }
             KeyCode::Char('c') => {
-                let k = self.row_key(self.current_row());
+                let k = match self.selection() {
+                    Some((f, h, from, to)) => {
+                        self.anchor = None;
+                        self.pending_range = (from < to).then_some(from);
+                        (f, h, Some(to))
+                    }
+                    None => {
+                        let k = self.row_key(self.current_row());
+                        self.pending_range = self.review.ranges.get(&k).copied();
+                        k
+                    }
+                };
                 self.start_input(self.review.comments.get(&k).cloned().unwrap_or_default(), Mode::Comment(k));
             }
             KeyCode::Char('x') => {
                 let k = self.row_key(self.current_row());
+                self.review.ranges.remove(&k);
                 if self.review.comments.remove(&k).is_some() {
                     self.message = Some("Comment deleted.".into());
                 }

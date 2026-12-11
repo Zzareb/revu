@@ -112,6 +112,9 @@ pub fn render(f: &mut Frame, app: &mut App) {
     if app.mode == Mode::Help {
         help(f, pal, area);
     }
+    if app.mode == Mode::Replies {
+        replies(f, app, pal, area);
+    }
 }
 
 fn top_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
@@ -194,6 +197,9 @@ fn badge(pal: Palette, d: Decision) -> Span<'static> {
         Decision::Reject => {
             Span::styled(" ✗ REJECTED ", Style::new().fg(pal.bg).bg(pal.del_fg).add_modifier(Modifier::BOLD))
         }
+        Decision::Mixed => {
+            Span::styled(" ◐ BY LINE ", Style::new().fg(pal.bg).bg(pal.warn).add_modifier(Modifier::BOLD))
+        }
     }
 }
 
@@ -223,12 +229,15 @@ fn header_line(
 
 /// One diff line, wrapped to `width`: long lines continue on extra rows under
 /// an empty gutter instead of being cut off.
+#[allow(clippy::too_many_arguments)]
 fn code_line(
     pal: Palette,
     dl: &DiffLine,
     spans: &Spans,
     d: Decision,
+    by_line: bool,
     cursor: bool,
+    selected: bool,
     width: usize,
 ) -> Vec<Line<'static>> {
     let (marker, base_bg, mfg) = match dl.kind {
@@ -237,9 +246,22 @@ fn code_line(
         LineKind::Context => (" ", pal.bg, pal.dim),
         LineKind::NoNewline => ("\\", pal.bg, pal.dim),
     };
-    let bg = if cursor { mix(base_bg, pal.cursor_bg, 0.7) } else { base_bg };
+    let bg = if cursor {
+        mix(base_bg, pal.cursor_bg, 0.7)
+    } else if selected {
+        mix(base_bg, pal.cursor_bg, 0.45)
+    } else {
+        base_bg
+    };
     let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
-    let gutter = format!("{:>5} {:>5} ", num(dl.old_no), num(dl.new_no));
+    // In a hunk decided line by line, each changed line shows its own decision.
+    let mark = match (by_line, dl.kind, d) {
+        (true, LineKind::Add | LineKind::Del, Decision::Accept) => "✓",
+        (true, LineKind::Add | LineKind::Del, Decision::Reject) => "✗",
+        (true, LineKind::Add | LineKind::Del, _) => "○",
+        _ => " ",
+    };
+    let gutter = format!("{:>5} {:>5}{mark}", num(dl.old_no), num(dl.new_no));
     let gstyle = if cursor {
         Style::new().fg(pal.bg).bg(pal.accent).add_modifier(Modifier::BOLD)
     } else {
@@ -324,6 +346,7 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
     let height = (inner.height as usize).max(1);
 
     let spans = app.spans(fi);
+    let selection = app.selection();
     let file = &app.review.files[fi];
     let total = file.hunks.len();
     let mut lines: Vec<Line> = Vec::new();
@@ -335,6 +358,7 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
             Row::Line(h, l) => (h, Some(l)),
         };
         let d = app.review.decisions[fi][h];
+        let by_line = d == Decision::Mixed;
         if li.is_none() && h > 0 {
             lines.push(Line::default());
         }
@@ -343,10 +367,27 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
         }
         match li {
             None => lines.push(header_line(pal, &file.hunks[h], h, total, d, is_cursor, width)),
-            Some(l) => lines.extend(code_line(pal, &file.hunks[h].lines[l], &spans[h][l], d, is_cursor, width)),
+            Some(l) => {
+                let ld = if by_line { app.review.line_decisions(fi, h)[l] } else { d };
+                let selected = selection.is_some_and(|(_, sh, from, to)| sh == h && (from..=to).contains(&l));
+                lines.extend(code_line(
+                    pal,
+                    &file.hunks[h].lines[l],
+                    &spans[h][l],
+                    ld,
+                    by_line,
+                    is_cursor,
+                    selected,
+                    width,
+                ))
+            }
         }
         if let Some(c) = app.review.comments.get(&(fi, h, li)) {
-            lines.extend(comment_lines(pal, c, width));
+            let label = app.review.ranges.get(&(fi, h, li)).map(|start| {
+                let first = &file.hunks[h].lines[*start];
+                format!("[from {}] ", crate::feedback::line_label(first))
+            });
+            lines.extend(comment_lines(pal, &format!("{}{c}", label.unwrap_or_default()), width));
         }
         if is_cursor {
             cur_end = lines.len() - 1;
@@ -400,6 +441,7 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
                     ("a", "accept"),
                     ("r", "reject"),
                     ("u", "undo"),
+                    ("v", "select lines"),
                     ("c", "comment"),
                     ("n/N", "hunk"),
                     ("J/K", "file"),
@@ -447,9 +489,40 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
             ),
             Span::styled("[y/N]", Style::new().fg(pal.accent)),
         ]),
-        Mode::Help => Line::from(Span::styled(" press any key to close help", Style::new().fg(pal.dim))),
+        Mode::Help | Mode::Replies => Line::from(Span::styled(" press any key to close", Style::new().fg(pal.dim))),
     };
     f.render_widget(Paragraph::new(line).style(Style::new().bg(mix(pal.bg, pal.fg, 0.06))), area);
+}
+
+fn replies(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
+    let Some((id, items)) = &app.replies else { return };
+    let w = 90.min(area.width.saturating_sub(4));
+    let room = (w as usize).saturating_sub(8);
+    let mut lines = vec![Line::default()];
+    for (i, (title, reply)) in items.iter().enumerate() {
+        let (t, _) = fit(&format!("{}. {title}", i + 1), room + 4);
+        lines.push(Line::from(Span::styled(format!("  {t}"), Style::new().fg(pal.fg).add_modifier(Modifier::BOLD))));
+        let (text, color) = match reply {
+            Some(r) => (r.as_str(), pal.add_fg),
+            None => ("no reply", pal.dim),
+        };
+        let mut rest = text;
+        while !rest.is_empty() {
+            let (t, _) = fit(rest, room);
+            let t = if t.is_empty() { rest.chars().next().unwrap().to_string() } else { t };
+            rest = &rest[t.len()..];
+            lines.push(Line::from(Span::styled(format!("      {t}"), Style::new().fg(color))));
+        }
+        lines.push(Line::default());
+    }
+    let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height.saturating_sub(h)) / 2, w, h);
+    let block = Block::bordered()
+        .title(format!(" Agent replies to review {id} "))
+        .border_style(Style::new().fg(pal.accent))
+        .style(Style::new().bg(mix(pal.bg, pal.fg, 0.05)));
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 fn help(f: &mut Frame, pal: Palette, area: Rect) {
@@ -466,12 +539,15 @@ fn help(f: &mut Frame, pal: Palette, area: Rect) {
         ("r", "reject hunk, jump to next pending"),
         ("u", "reset hunk to pending"),
         ("A R", "accept / reject whole file"),
+        ("v", "select lines; then a r u decide only those"),
+        ("", "     lines, c comments on all of them"),
         ("", ""),
         ("c", "comment on line (on @@ line: whole hunk)"),
         ("x", "delete comment on line"),
         ("C", "overall note for the agent"),
         ("  while typing", "← → Home End, ctrl-w ctrl-u ctrl-k"),
         ("", ""),
+        ("i", "the agent's replies to the last review"),
         ("t", "cycle color theme"),
         ("w", "write: stage accepted, revert rejected,"),
         ("", "     save .revu/feedback.md"),
