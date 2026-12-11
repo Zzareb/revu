@@ -114,9 +114,9 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-/// Rows of the help in one column: a title and a blank line per section, plus its keys.
+/// Rows of the help in one column: a title and a blank line per section, its keys, and the version and copyright.
 pub fn help_rows() -> usize {
-    HELP.iter().map(|(_, keys)| keys.len() + 2).sum()
+    HELP.iter().map(|(_, keys)| keys.len() + 2).sum::<usize>() + 2
 }
 
 pub struct App {

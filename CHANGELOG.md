@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- The key help (`F1`) ends with the version, the copyright and the license (MIT).
+
 ### Changed
 - `install.sh` asks before installing the Claude Code plugin and offers to register `revu mcp` as an MCP server for
   all projects (`claude mcp add --scope user`), skipping it when already there. `--yes` answers yes to both,
