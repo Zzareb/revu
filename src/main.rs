@@ -68,6 +68,7 @@ KEYS (press ? in the reviewer)
   j k / arrows   move line              ctrl-d ctrl-u  half page
   n N            next / prev hunk       J K / -> <-    next / prev file
   a r            accept / reject hunk   A R            accept / reject file
+  + -            more / less context    (file list: A R U act on the whole directory)
   u              reset to pending       Tab            focus the file list
   v              select lines (a r u c then apply to them only)
   c              comment on line        x              delete comment

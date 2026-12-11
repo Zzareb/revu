@@ -203,42 +203,82 @@ fn top_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
     f.render_widget(Paragraph::new(Line::from(theme)).right_aligned(), area);
 }
 
+/// One file of the file list; in a tree, only its name, indented under its directory.
+fn file_entry(app: &App, pal: Palette, i: usize, inner_w: usize, tree: bool) -> ListItem<'static> {
+    let file = &app.review.files[i];
+    let (icon, color) = match app.review.file_status(i) {
+        FileStatus::Accepted => (pal.icons.ok, pal.add_fg),
+        FileStatus::Rejected => (pal.icons.no, pal.del_fg),
+        FileStatus::Mixed => (pal.icons.mixed, pal.warn),
+        FileStatus::Pending => (pal.icons.todo, pal.dim),
+    };
+    let counts = if file.kind == FileKind::Binary || file.hunks[0].synthetic {
+        format!(" {}", file.label())
+    } else {
+        format!(" +{} -{}", file.adds, file.dels)
+    };
+    let avail = inner_w.saturating_sub(2 + counts.width());
+    let shown = if tree && !crate::app::dir_of(&file.path).is_empty() {
+        format!("  {}", &file.path[crate::app::dir_of(&file.path).len()..])
+    } else {
+        file.path.clone()
+    };
+    let name = fit_left(&shown, avail);
+    let gap = " ".repeat(avail.saturating_sub(name.width()));
+    let new_marker = if file.kind == FileKind::Untracked { pal.add_fg } else { pal.fg };
+    ListItem::new(Line::from(vec![
+        Span::styled(format!("{icon} "), Style::new().fg(color)),
+        // Files not looked at in full yet stand out, like unread mail.
+        Span::styled(
+            name,
+            if app.file_seen(i) {
+                Style::new().fg(new_marker)
+            } else {
+                Style::new().fg(new_marker).add_modifier(Modifier::BOLD)
+            },
+        ),
+        Span::raw(gap),
+        Span::styled(counts, Style::new().fg(pal.dim)),
+    ]))
+}
+
 fn file_list(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
     let inner_w = area.width.saturating_sub(2) as usize;
     let visible = app.visible_files();
-    let items: Vec<ListItem> = visible
+    // A tree when files are in several directories: a heading per directory, then its files by name.
+    let tree = visible
         .iter()
-        .map(|&i| (i, &app.review.files[i]))
-        .map(|(i, file)| {
-            let (icon, color) = match app.review.file_status(i) {
-                FileStatus::Accepted => (pal.icons.ok, pal.add_fg),
-                FileStatus::Rejected => (pal.icons.no, pal.del_fg),
-                FileStatus::Mixed => (pal.icons.mixed, pal.warn),
-                FileStatus::Pending => (pal.icons.todo, pal.dim),
-            };
-            let counts = if file.kind == FileKind::Binary || file.hunks[0].synthetic {
-                format!(" {}", file.label())
-            } else {
-                format!(" +{} -{}", file.adds, file.dels)
-            };
-            let avail = inner_w.saturating_sub(2 + counts.width());
-            let name = fit_left(&file.path, avail);
-            let gap = " ".repeat(avail.saturating_sub(name.width()));
-            let new_marker = if file.kind == FileKind::Untracked { pal.add_fg } else { pal.fg };
-            ListItem::new(Line::from(vec![
-                Span::styled(format!("{icon} "), Style::new().fg(color)),
-                // Files not looked at in full yet stand out, like unread mail.
-                Span::styled(
-                    name,
-                    if app.file_seen(i) {
-                        Style::new().fg(new_marker)
-                    } else {
-                        Style::new().fg(new_marker).add_modifier(Modifier::BOLD)
-                    },
-                ),
-                Span::raw(gap),
-                Span::styled(counts, Style::new().fg(pal.dim)),
-            ]))
+        .map(|&i| crate::app::dir_of(&app.review.files[i].path))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        > 1;
+    let mut entries: Vec<Option<usize>> = Vec::new();
+    for &i in &visible {
+        let dir = crate::app::dir_of(&app.review.files[i].path);
+        let prev = entries.iter().rev().find_map(|e| *e).map(|p| crate::app::dir_of(&app.review.files[p].path));
+        if tree && !dir.is_empty() && prev != Some(dir) {
+            entries.push(None);
+        }
+        entries.push(Some(i));
+    }
+    let dir_names: Vec<String> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.is_none())
+        .map(|(k, _)| crate::app::dir_of(&app.review.files[entries[k + 1].unwrap()].path).to_string())
+        .collect();
+    let mut headings = dir_names.into_iter();
+    let items: Vec<ListItem> = entries
+        .iter()
+        .map(|e| match e {
+            None => {
+                let d = headings.next().unwrap_or_default();
+                ListItem::new(Line::from(Span::styled(
+                    fit_left(&d, inner_w),
+                    Style::new().fg(pal.dim).add_modifier(Modifier::BOLD),
+                )))
+            }
+            Some(i) => file_entry(app, pal, *i, inner_w, tree),
         })
         .collect();
     let focused = app.focus == Focus::Files;
@@ -255,11 +295,11 @@ fn file_list(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
         Block::bordered().title(title).border_style(Style::new().fg(if focused { pal.accent } else { pal.dim }));
     let list =
         List::new(items).block(block).highlight_style(Style::new().bg(pal.cursor_bg).add_modifier(Modifier::BOLD));
-    let mut state = ListState::default().with_selected(visible.iter().position(|&f| f == app.file));
+    let mut state = ListState::default().with_selected(entries.iter().position(|&f| f == Some(app.file)));
     f.render_stateful_widget(list, area, &mut state);
     app.hits.list = area;
     app.hits.list_offset = state.offset();
-    app.hits.list_files = visible;
+    app.hits.list_files = entries;
 }
 
 fn badge(pal: Palette, d: Decision) -> Span<'static> {
@@ -464,6 +504,16 @@ fn split_line(
     Line::from(out)
 }
 
+/// A line of the file around a hunk, shown with `+` (not part of the change).
+fn extra_line(pal: Palette, old: u32, new: u32, text: &str, width: usize) -> Line<'static> {
+    let gutter = format!("{old:>5} {new:>5}   ");
+    let (t, _) = fit(text, width.saturating_sub(gutter.width()));
+    Line::from(vec![
+        Span::styled(gutter, Style::new().fg(pal.dim).bg(pal.bg)),
+        Span::styled(t, Style::new().fg(pal.dim).add_modifier(Modifier::ITALIC)),
+    ])
+}
+
 fn comment_lines(pal: Palette, text: &str, width: usize) -> Vec<Line<'static>> {
     note_lines(&format!("            {} ", pal.icons.note), pal.warn, text, width)
 }
@@ -516,6 +566,9 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
     let file = &app.review.files[fi];
     let total = file.hunks.len();
     let parts: Vec<Vec<Option<(usize, usize)>>> = file.hunks.iter().map(crate::highlight::changed_parts).collect();
+    let extra: Vec<(Vec<crate::app::ExtraLine>, Vec<crate::app::ExtraLine>)> =
+        (0..file.hunks.len()).map(|h| app.extra_context(fi, h)).collect();
+    let file = &app.review.files[fi];
     let mut lines: Vec<Line> = Vec::new();
     // The row each drawn line belongs to, for mouse clicks.
     let mut line_rows: Vec<usize> = Vec::new();
@@ -540,6 +593,7 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
                 if let Some(n) = app.notes.get(&(fi, h)) {
                     lines.extend(agent_note_lines(pal, n, width));
                 }
+                lines.extend(extra[h].0.iter().map(|(o, n, t)| extra_line(pal, *o, *n, t, width)));
             }
             Some(l) if app.split => {
                 let hunk = &file.hunks[h];
@@ -583,6 +637,11 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
         }
         if is_cursor {
             cur_end = lines.len() - 1;
+        }
+        if let Row::Line(h, l) = *row {
+            if l + 1 == file.hunks[h].lines.len() {
+                lines.extend(extra[h].1.iter().map(|(o, n, t)| extra_line(pal, *o, *n, t, width)));
+            }
         }
         line_rows.resize(lines.len(), ri);
     }
@@ -736,7 +795,8 @@ fn help(f: &mut Frame, pal: Palette, area: Rect) {
         ("a", "accept hunk, jump to next pending"),
         ("r", "reject hunk, jump to next pending"),
         ("u", "reset hunk to pending"),
-        ("A R", "accept / reject whole file"),
+        ("A R", "accept / reject whole file (file list: whole directory)"),
+        ("+ -", "show more / less of the file around the hunk"),
         ("v", "select lines; then a r u decide only those"),
         ("", "     lines, c comments on all of them"),
         ("", ""),

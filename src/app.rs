@@ -68,6 +68,9 @@ pub struct App {
     pub hl: Highlighter,
     /// Interface colors from `[colors]` in the config, over the theme's.
     pub colors: crate::config::Colors,
+    /// Extra lines of the file shown around a hunk (`+` / `-`), by (file, hunk).
+    pub expand: HashMap<(usize, usize), u32>,
+    file_lines: HashMap<usize, Rc<Vec<String>>>,
     /// Where things were drawn, to map mouse clicks back to them.
     pub hits: Hits,
     /// Hunks the cursor has been on, by (file, hunk): "seen", whatever the decision.
@@ -104,10 +107,20 @@ pub struct Hits {
     /// The file list (with its border), the index of its first visible entry, and the files it shows.
     pub list: ratatui::layout::Rect,
     pub list_offset: usize,
-    pub list_files: Vec<usize>,
+    /// Each line of the list: a file, or `None` for a directory heading.
+    pub list_files: Vec<Option<usize>>,
     /// The inside of the diff pane, and the row (`rows()` index) drawn on each of its lines.
     pub diff: ratatui::layout::Rect,
     pub diff_rows: Vec<usize>,
+}
+
+/// A line of the file shown around a hunk: old number, new number, text.
+pub type ExtraLine = (u32, u32, String);
+
+/// The directory part of a path (`""` at the root), with its trailing `/`.
+pub fn dir_of(path: &str) -> &str {
+    let p = path.trim_end_matches('/');
+    p.rfind('/').map_or("", |i| &path[..=i])
 }
 
 fn inside(r: ratatui::layout::Rect, x: u16, y: u16) -> bool {
@@ -134,7 +147,9 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) if in_list => {
                 let i = (y - self.hits.list.y) as usize;
-                if let Some(&f) = i.checked_sub(1).and_then(|i| self.hits.list_files.get(self.hits.list_offset + i)) {
+                if let Some(&Some(f)) =
+                    i.checked_sub(1).and_then(|i| self.hits.list_files.get(self.hits.list_offset + i))
+                {
                     self.goto_file(f);
                 }
                 self.focus = Focus::Diff;
@@ -147,6 +162,38 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The lines of the file around hunk `h` that `+` revealed: (old number, new number, text)
+    /// before the hunk and after it, read from the working tree, never overlapping other hunks.
+    pub fn extra_context(&mut self, f: usize, h: usize) -> (Vec<ExtraLine>, Vec<ExtraLine>) {
+        let k = self.expand.get(&(f, h)).copied().unwrap_or(0);
+        let file = &self.review.files[f];
+        let hunk = &file.hunks[h];
+        if k == 0 || hunk.synthetic {
+            return (Vec::new(), Vec::new());
+        }
+        let lines = self
+            .file_lines
+            .entry(f)
+            .or_insert_with(|| {
+                let text = std::fs::read_to_string(self.root.join(&file.path)).unwrap_or_default();
+                Rc::new(text.lines().map(crate::highlight::display_text).collect())
+            })
+            .clone();
+        let prev_end = if h > 0 { file.hunks[h - 1].new_start + file.hunks[h - 1].new_len } else { 1 };
+        let next_start = file.hunks.get(h + 1).map_or(u32::MAX, |n| n.new_start);
+        let start = hunk.new_start.max(1);
+        let end = hunk.new_start + hunk.new_len; // first line after the hunk
+        let delta = |n: u32, old_anchor: u32, new_anchor: u32| (old_anchor + n).saturating_sub(new_anchor);
+        let get = |n: u32| lines.get(n as usize - 1).cloned();
+        let before = (start.saturating_sub(k).max(prev_end).max(1)..start)
+            .filter_map(|n| get(n).map(|t| (delta(n, hunk.old_start, hunk.new_start), n, t)))
+            .collect();
+        let after = (end..(end + k).min(next_start))
+            .filter_map(|n| get(n).map(|t| (delta(n, hunk.old_start + hunk.old_len, end), n, t)))
+            .collect();
+        (before, after)
     }
 
     /// (seen, total) hunks.
@@ -178,6 +225,8 @@ impl App {
             colors: Default::default(),
             notes: HashMap::new(),
             hits: Hits::default(),
+            expand: HashMap::new(),
+            file_lines: HashMap::new(),
             seen: Default::default(),
             snippets: Vec::new(),
             icons: Default::default(),
@@ -196,6 +245,8 @@ impl App {
 
     /// Swap in a freshly loaded review, staying on the same file when it is still there.
     pub fn replace_review(&mut self, review: Review) {
+        self.expand.clear();
+        self.file_lines.clear();
         self.seen.clear();
         let path = self.review.files.get(self.file).map(|f| f.path.clone());
         self.review = review;
@@ -214,13 +265,19 @@ impl App {
     /// minus decided ones when they are hidden. The current file always shows.
     pub fn visible_files(&self) -> Vec<usize> {
         let needle = self.filter.to_lowercase();
-        (0..self.review.files.len())
+        let mut v: Vec<usize> = (0..self.review.files.len())
             .filter(|&i| {
                 i == self.file
                     || ((needle.is_empty() || self.review.files[i].path.to_lowercase().contains(&needle))
                         && (!self.hide_decided || self.review.counts_for(i).2 > 0))
             })
-            .collect()
+            .collect();
+        // By directory, then name: the file list draws them as a tree.
+        v.sort_by(|&a, &b| {
+            let (pa, pb) = (&self.review.files[a].path, &self.review.files[b].path);
+            (dir_of(pa), pa).cmp(&(dir_of(pb), pb))
+        });
+        v
     }
 
     /// In the side-by-side view, an added line paired with the removed line
@@ -649,15 +706,34 @@ impl App {
             KeyCode::Enter | KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc | KeyCode::Char('l') | KeyCode::Right => {
                 self.focus = Focus::Diff
             }
-            KeyCode::Char('a') | KeyCode::Char('A') => {
+            KeyCode::Char('a') => {
                 self.review.decide_file(self.file, Decision::Accept);
                 self.goto_file(next);
             }
-            KeyCode::Char('r') | KeyCode::Char('R') => {
+            KeyCode::Char('r') => {
                 self.review.decide_file(self.file, Decision::Reject);
                 self.goto_file(next);
             }
             KeyCode::Char('u') => self.review.decide_file(self.file, Decision::Pending),
+            // Upper case: every listed file in the current file's directory (and below).
+            KeyCode::Char(c @ ('A' | 'R' | 'U')) => {
+                let d = match c {
+                    'A' => Decision::Accept,
+                    'R' => Decision::Reject,
+                    _ => Decision::Pending,
+                };
+                let dir = dir_of(&self.review.files[self.file].path).to_string();
+                let files: Vec<usize> =
+                    vis.iter().copied().filter(|&f| self.review.files[f].path.starts_with(&dir)).collect();
+                files.iter().for_each(|&f| self.review.decide_file(f, d));
+                let shown = if dir.is_empty() { "the repository root".to_string() } else { dir };
+                let what = match d {
+                    Decision::Accept => "accepted",
+                    Decision::Reject => "rejected",
+                    _ => "back to pending",
+                };
+                self.message = Some(format!("{} file(s) in {shown} {what}.", files.len()));
+            }
             KeyCode::Char('q') => return self.quit_or_confirm(),
             KeyCode::Char('w') => self.mode = Mode::ConfirmWrite,
             KeyCode::Char('t') => self.cycle_theme(),
@@ -769,6 +845,12 @@ impl App {
             KeyCode::Char('w') => self.mode = Mode::ConfirmWrite,
             KeyCode::Char('?') => self.mode = Mode::Help,
             KeyCode::Char('L') => return Some(Exit::Reload),
+            KeyCode::Char(c @ ('+' | '=' | '-')) => {
+                let key = (self.file, self.current_hunk());
+                let n = self.expand.entry(key).or_insert(0);
+                *n = if c == '-' { n.saturating_sub(5) } else { (*n + 5).min(500) };
+                self.message = Some(format!("{} more line(s) of context around this hunk (+ / -).", *n));
+            }
             KeyCode::Char('e') => return self.edit_target(),
             KeyCode::Char('/') => self.start_input(String::new(), Mode::Search),
             KeyCode::Char('s') => {
