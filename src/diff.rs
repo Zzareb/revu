@@ -177,6 +177,28 @@ impl FileDiff {
     }
 }
 
+/// For the side-by-side view: the line drawn next to line `l` of the hunk.
+/// In a run of removed lines followed by added ones, the i-th removed line
+/// pairs with the i-th added line.
+pub fn split_partner(h: &Hunk, l: usize) -> Option<usize> {
+    let kind = |i: usize| h.lines.get(i).map(|x| x.kind);
+    match kind(l)? {
+        LineKind::Del => {
+            let start = (0..=l).rev().take_while(|&i| kind(i) == Some(LineKind::Del)).last()?;
+            let end = (l..h.lines.len()).take_while(|&i| kind(i) == Some(LineKind::Del)).last()? + 1;
+            let p = end + (l - start);
+            let adds = (end..h.lines.len()).take_while(|&i| kind(i) == Some(LineKind::Add)).count();
+            (l - start < adds).then_some(p)
+        }
+        LineKind::Add => {
+            let start = (0..=l).rev().take_while(|&i| kind(i) == Some(LineKind::Add)).last()?;
+            let dels = (0..start).rev().take_while(|&i| kind(i) == Some(LineKind::Del)).count();
+            (l - start < dels).then(|| start - dels + (l - start))
+        }
+        _ => None,
+    }
+}
+
 fn parse_range(s: &str) -> (u32, u32) {
     let mut it = s.splitn(2, ',');
     let start = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);

@@ -9,7 +9,7 @@ use revu::diff::Base;
 use revu::highlight::Highlighter;
 use revu::review::{Decision, Review};
 use revu::state::{self, Live};
-use revu::{apply, diff, draft, housekeeping, ui};
+use revu::{apply, diff, draft, housekeeping, stamp, ui};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
@@ -136,6 +136,10 @@ struct TuiArgs {
     /// Ignore and delete the saved draft of an unfinished review
     #[arg(long)]
     fresh: bool,
+    /// Reload by itself when files change on disk (e.g. the agent is still
+    /// working), keeping your decisions; without it, revu offers L to reload
+    #[arg(long)]
+    watch: bool,
     /// Extra arguments for `git diff`, after `--` (e.g. `revu -- HEAD~1`). Implies review-only.
     #[arg(last = true)]
     git_args: Vec<String>,
@@ -373,6 +377,7 @@ fn run() -> Result<i32> {
             (t.theme.is_some(), "--theme"),
             (t.list_themes, "--list-themes"),
             (t.fresh, "--fresh"),
+            (t.watch, "--watch"),
             (!t.git_args.is_empty(), "`-- <git args>`"),
         ];
         if let Some((_, flag)) = tui_only.iter().find(|(set, _)| *set) {
@@ -485,7 +490,11 @@ fn tui(
     if let Some(b) = &base {
         git_args = b.diff_args();
     }
-    let files = keep(diff::load(&root, &git_args, can_apply && !cli.no_untracked && !cli.since_review, context)?);
+    let untracked = can_apply && !cli.no_untracked && !cli.since_review;
+    let load_files = |root: &std::path::Path| -> Result<Vec<diff::FileDiff>> {
+        Ok(keep(diff::load(root, &git_args, untracked, context)?))
+    };
+    let files = load_files(&root)?;
     if files.is_empty() {
         match &base {
             Some(b) => println!("revu: no changes on {} since {}.", b.branch, b.name),
@@ -504,10 +513,12 @@ fn tui(
         context,
         !cli.no_untracked
     ) + if cli.tui.staged { " staged" } else { "" };
-    let ids = cli::hunk_ids(&files);
+    let mut ids = cli::hunk_ids(&files);
     let mut review = Review::new(files);
     review.base = base;
     review.stamp(&root);
+    // --since-review compares two snapshots taken at start: reloading would need a new one.
+    let can_reload = !cli.since_review;
     // Files .revu.toml accepts in advance (lock files, generated code).
     let pre: Vec<usize> = (0..review.files.len()).filter(|&i| config.auto_accepted(&review.files[i].path)).collect();
     pre.iter().for_each(|&i| review.decide_file(i, Decision::Accept));
@@ -556,17 +567,67 @@ fn tui(
     let mut terminal = ratatui::init();
     // Pasted text arrives as one event, so a pasted line break can't submit a comment.
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    let status = |root: &std::path::Path| diff::git_bytes(root, &["status", "--porcelain", "-z"]).unwrap_or_default();
+    let mut last_status = status(&app.root);
+    let mut last_check = std::time::Instant::now();
     let result = (|| -> Result<Exit> {
         loop {
             terminal.draw(|f| ui::render(f, &mut app))?;
-            match event::read()? {
-                Event::Key(k) if k.kind == KeyEventKind::Press => {
-                    if let Some(exit) = app.handle_key(k) {
-                        return Ok(exit);
+            let mut reload = false;
+            if event::poll(std::time::Duration::from_millis(500))? {
+                match event::read()? {
+                    Event::Key(k) if k.kind == KeyEventKind::Press => match app.handle_key(k) {
+                        Some(Exit::Reload) => reload = true,
+                        Some(exit) => return Ok(exit),
+                        None => {}
+                    },
+                    Event::Paste(text) => app.paste(&text),
+                    _ => {}
+                }
+            } else if can_reload && !app.stale && last_check.elapsed() >= std::time::Duration::from_secs(2) {
+                // Watch the files: a reviewed file edited, or files added or removed.
+                last_check = std::time::Instant::now();
+                let now = status(&app.root);
+                if now != last_status || !stamp::changed_paths(&app.root, &app.review.stamps).is_empty() {
+                    last_status = now;
+                    app.stale = true;
+                    if cli.tui.watch {
+                        reload = true;
+                    } else {
+                        app.message = Some("Files changed on disk. Press L to reload; your decisions are kept.".into());
                     }
                 }
-                Event::Paste(text) => app.paste(&text),
-                _ => {}
+            }
+            if reload {
+                if !can_reload {
+                    app.message =
+                        Some("--since-review compares snapshots taken at start: quit and run it again.".into());
+                } else {
+                    let files = load_files(&app.root)?;
+                    if files.is_empty() {
+                        app.message = Some("Nothing left to review on disk; press q to quit.".into());
+                    } else {
+                        let kept = draft::capture(&app.review, &ids, &scope);
+                        let new_ids = cli::hunk_ids(&files);
+                        let mut fresh = Review::new(files);
+                        fresh.base = app.review.base.clone();
+                        fresh.stamp(&app.root);
+                        fresh.note = app.review.note.clone();
+                        let r = kept.map(|d| draft::restore(&mut fresh, &new_ids, &d)).unwrap_or_default();
+                        ids = new_ids;
+                        app.replace_review(fresh);
+                        last_status = status(&app.root);
+                        let dropped = if r.dropped > 0 {
+                            format!(
+                                "; {} decision(s) or comment(s) were on code that changed and were dropped",
+                                r.dropped
+                            )
+                        } else {
+                            String::new()
+                        };
+                        app.message = Some(format!("Reloaded: {} file(s){dropped}.", app.review.files.len()));
+                    }
+                }
             }
             // Keep the review in progress on disk, so quitting or a crash does not lose it.
             let now = draft::capture(&app.review, &ids, &scope);
@@ -594,6 +655,7 @@ fn tui(
             }
             Ok(0)
         }
+        Exit::Reload => unreachable!("handled in the loop"),
         Exit::Write => {
             let out = apply::write(&app.root, &app.review, can_apply)?;
             // Keep the decisions that could not be applied, so the next `revu` offers them again.

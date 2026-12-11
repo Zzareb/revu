@@ -24,6 +24,10 @@ pub enum Mode {
     ConfirmQuit,
     /// The agent's answers to the last review.
     Replies,
+    /// Typing a search (`/` in the diff).
+    Search,
+    /// Typing a file filter (`/` in the file list).
+    Filter,
 }
 
 /// Which pane receives movement keys.
@@ -40,6 +44,8 @@ pub type Reply = (String, Option<String>);
 pub enum Exit {
     Quit,
     Write,
+    /// Load the changes again (files changed on disk); the loop goes on.
+    Reload,
 }
 
 pub struct App {
@@ -58,6 +64,16 @@ pub struct App {
     pub caret: usize,
     pub message: Option<String>,
     pub hl: Highlighter,
+    /// Set when files changed on disk since the changes were loaded.
+    pub stale: bool,
+    /// The last search, for repeating it.
+    pub search: String,
+    /// Only files whose path contains this (case-insensitive) are listed.
+    pub filter: String,
+    /// Hide files whose every hunk is decided.
+    pub hide_decided: bool,
+    /// Old and new side by side.
+    pub split: bool,
     /// Set when an earlier review is still open; writing replaces it (it stays in history).
     pub open_review: Option<String>,
     /// Start of a line selection (`v`): file, hunk, line.
@@ -86,11 +102,51 @@ impl App {
             message: None,
             hl,
             open_review: None,
+            stale: false,
+            search: String::new(),
+            filter: String::new(),
+            hide_decided: false,
+            split: false,
             anchor: None,
             pending_range: None,
             replies: None,
             cache: HashMap::new(),
         }
+    }
+
+    /// Swap in a freshly loaded review, staying on the same file when it is still there.
+    pub fn replace_review(&mut self, review: Review) {
+        let path = self.review.files.get(self.file).map(|f| f.path.clone());
+        self.review = review;
+        self.cache.clear();
+        self.anchor = None;
+        self.stale = false;
+        let file = path.and_then(|p| self.review.files.iter().position(|f| f.path == p));
+        if file != Some(self.file) {
+            self.goto_file(file.unwrap_or(0));
+        }
+        let n = self.rows(self.file).len();
+        self.cursor = self.cursor.min(n.saturating_sub(1));
+    }
+
+    /// Files shown in the list and visited by J/K: those matching the filter,
+    /// minus decided ones when they are hidden. The current file always shows.
+    pub fn visible_files(&self) -> Vec<usize> {
+        let needle = self.filter.to_lowercase();
+        (0..self.review.files.len())
+            .filter(|&i| {
+                i == self.file
+                    || ((needle.is_empty() || self.review.files[i].path.to_lowercase().contains(&needle))
+                        && (!self.hide_decided || self.review.counts_for(i).2 > 0))
+            })
+            .collect()
+    }
+
+    /// In the side-by-side view, an added line paired with the removed line
+    /// before it is drawn on that line's row, so its own row is skipped.
+    pub fn hidden_in_split(&self, file: usize, row: Row) -> bool {
+        let Row::Line(h, l) = row else { return false };
+        crate::diff::split_partner(&self.review.files[file].hunks[h], l).is_some_and(|p| p < l)
     }
 
     pub fn rows(&self, file: usize) -> Vec<Row> {
@@ -184,8 +240,55 @@ impl App {
     }
 
     fn set_cursor(&mut self, c: isize) {
-        let len = self.rows(self.file).len() as isize;
-        self.cursor = c.clamp(0, len - 1) as usize;
+        let rows = self.rows(self.file);
+        let len = rows.len() as isize;
+        let mut c = c.clamp(0, len - 1);
+        if self.split {
+            // Skip rows drawn on another row, in the direction of travel.
+            let step = if c >= self.cursor as isize { 1 } else { -1 };
+            while self.hidden_in_split(self.file, rows[c as usize]) {
+                let next = c + step;
+                if !(0..len).contains(&next) {
+                    break;
+                }
+                c = next;
+            }
+            while self.hidden_in_split(self.file, rows[c as usize]) && c > 0 {
+                c -= 1;
+            }
+        }
+        self.cursor = c as usize;
+    }
+
+    /// Jump to the next line (after the cursor, across files, wrapping) whose
+    /// text contains `needle`, case-insensitive.
+    fn find(&mut self, needle: &str) {
+        let needle = needle.to_lowercase();
+        if needle.is_empty() {
+            return;
+        }
+        let n = self.review.files.len();
+        for step in 0..=n {
+            let f = (self.file + step) % n;
+            let rows = self.rows(f);
+            let start = if step == 0 { self.cursor + 1 } else { 0 };
+            let hit = rows.iter().enumerate().skip(start).find(|(_, r)| match r {
+                Row::Line(h, l) => self.review.files[f].hunks[*h].lines[*l].text.to_lowercase().contains(&needle),
+                Row::Header(_) => false,
+            });
+            if let Some((i, _)) = hit {
+                if f != self.file {
+                    self.goto_file(f);
+                }
+                self.set_cursor(i as isize);
+                self.message = Some(format!("/{needle}  (/ then Enter for the next one)"));
+                return;
+            }
+            if step == n {
+                break;
+            }
+        }
+        self.message = Some(format!("No line contains {needle:?}."));
     }
 
     fn goto_file(&mut self, file: usize) {
@@ -222,8 +325,10 @@ impl App {
     }
 
     fn step_file(&mut self, forward: bool) {
-        let n = self.review.files.len();
-        let f = if forward { (self.file + 1) % n } else { (self.file + n - 1) % n };
+        let vis = self.visible_files();
+        let pos = vis.iter().position(|&f| f == self.file).unwrap_or(0);
+        let n = vis.len();
+        let f = if forward { vis[(pos + 1) % n] } else { vis[(pos + n - 1) % n] };
         self.goto_file(f);
     }
 
@@ -285,6 +390,27 @@ impl App {
                 }
             }
             Mode::Help | Mode::Replies => self.mode = Mode::Normal,
+            Mode::Search => {
+                if let Some(text) = self.edit_input(key, ctrl) {
+                    let t = if text.trim().is_empty() { self.search.clone() } else { text.trim().to_string() };
+                    self.search = t.clone();
+                    self.find(&t);
+                }
+            }
+            Mode::Filter => {
+                if let Some(text) = self.edit_input(key, ctrl) {
+                    self.filter = text.trim().to_string();
+                    let here = self.review.files[self.file].path.to_lowercase().contains(&self.filter.to_lowercase());
+                    if !here {
+                        match self.visible_files().into_iter().find(|&f| f != self.file) {
+                            Some(f) => self.goto_file(f),
+                            None => self.message = Some(format!("No file matches {:?}.", self.filter)),
+                        }
+                    }
+                } else if self.mode == Mode::Normal {
+                    self.filter.clear();
+                }
+            }
             Mode::ConfirmWrite => {
                 self.mode = Mode::Normal;
                 if matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter) {
@@ -318,7 +444,7 @@ impl App {
 
     /// Insert pasted text at the caret. Comments are one line, so line breaks become spaces.
     pub fn paste(&mut self, text: &str) {
-        if !matches!(self.mode, Mode::Comment(_) | Mode::Note) {
+        if !matches!(self.mode, Mode::Comment(_) | Mode::Note | Mode::Search | Mode::Filter) {
             return;
         }
         let clean: String = text.replace("\r\n", " ").replace(['\n', '\r', '\t'], " ");
@@ -395,22 +521,31 @@ impl App {
 
     /// Keys while the file list has focus: browse files, decide whole files.
     fn files_key(&mut self, key: KeyEvent) -> Option<Exit> {
-        let n = self.review.files.len();
+        let vis = self.visible_files();
+        let pos = vis.iter().position(|&f| f == self.file).unwrap_or(0);
+        let next = vis[(pos + 1).min(vis.len() - 1)];
         match key.code {
-            KeyCode::Char('j') | KeyCode::Down | KeyCode::Char('J') => self.goto_file((self.file + 1).min(n - 1)),
-            KeyCode::Char('k') | KeyCode::Up | KeyCode::Char('K') => self.goto_file(self.file.saturating_sub(1)),
-            KeyCode::Char('g') | KeyCode::Home => self.goto_file(0),
-            KeyCode::Char('G') | KeyCode::End => self.goto_file(n - 1),
+            KeyCode::Char('j') | KeyCode::Down | KeyCode::Char('J') => self.goto_file(next),
+            KeyCode::Char('k') | KeyCode::Up | KeyCode::Char('K') => self.goto_file(vis[pos.saturating_sub(1)]),
+            KeyCode::Char('g') | KeyCode::Home => self.goto_file(vis[0]),
+            KeyCode::Char('G') | KeyCode::End => self.goto_file(vis[vis.len() - 1]),
+            KeyCode::Char('/') => self.start_input(self.filter.clone(), Mode::Filter),
+            KeyCode::Char('h') => {
+                self.hide_decided = !self.hide_decided;
+                self.message = Some(
+                    if self.hide_decided { "Decided files hidden (h shows them)." } else { "All files shown." }.into(),
+                );
+            }
             KeyCode::Enter | KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc | KeyCode::Char('l') | KeyCode::Right => {
                 self.focus = Focus::Diff
             }
             KeyCode::Char('a') | KeyCode::Char('A') => {
                 self.review.decide_file(self.file, Decision::Accept);
-                self.goto_file((self.file + 1).min(n - 1));
+                self.goto_file(next);
             }
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 self.review.decide_file(self.file, Decision::Reject);
-                self.goto_file((self.file + 1).min(n - 1));
+                self.goto_file(next);
             }
             KeyCode::Char('u') => self.review.decide_file(self.file, Decision::Pending),
             KeyCode::Char('q') => return self.quit_or_confirm(),
@@ -523,6 +658,19 @@ impl App {
             KeyCode::Char('t') => self.cycle_theme(),
             KeyCode::Char('w') => self.mode = Mode::ConfirmWrite,
             KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('L') => return Some(Exit::Reload),
+            KeyCode::Char('/') => self.start_input(String::new(), Mode::Search),
+            KeyCode::Char('s') => {
+                self.split = !self.split;
+                self.set_cursor(self.cursor as isize);
+                self.message = Some(if self.split { "Side by side (s for unified)." } else { "Unified view." }.into());
+            }
+            KeyCode::Char('h') => {
+                self.hide_decided = !self.hide_decided;
+                self.message = Some(
+                    if self.hide_decided { "Decided files hidden (h shows them)." } else { "All files shown." }.into(),
+                );
+            }
             _ => {}
         }
         None

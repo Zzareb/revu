@@ -218,7 +218,7 @@ fn current_pr(root: &Path) -> Result<u64> {
     let branch = git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
     let out = std::process::Command::new("gh")
         .current_dir(root)
-        .args(["api", &format!("repos/{{owner}}/{{repo}}/pulls?state=open&per_page=100"), "--jq"])
+        .args(["api", "repos/{owner}/{repo}/pulls?state=open&per_page=100", "--jq"])
         .arg(format!(".[] | select(.head.ref == \"{}\") | .number", branch.replace('\\', "\\\\").replace('"', "\\\"")))
         .output()
         .context("running gh (the GitHub CLI); install it from https://cli.github.com")?;
