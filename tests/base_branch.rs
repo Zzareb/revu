@@ -142,3 +142,30 @@ fn branch_review_feedback_and_state_record_the_base() {
     let (_, text, _) = revu(r, &["status"]);
     assert!(text.contains("branch review against main"), "{text}");
 }
+
+#[test]
+fn rejecting_a_committed_hunk_with_uncommitted_edits_on_top_warns_it_is_not_staged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    git(r, &["init", "-q", "-b", "main"]);
+    git(r, &["config", "user.email", "t@t"]);
+    git(r, &["config", "user.name", "t"]);
+    fs::write(r.join("f.txt"), "a\nb\nc\n").unwrap();
+    git(r, &["add", "."]);
+    git(r, &["commit", "-qm", "init"]);
+    git(r, &["checkout", "-qb", "feat"]);
+    fs::write(r.join("f.txt"), "a\nB\nc\n").unwrap();
+    git(r, &["commit", "-qam", "committed"]);
+    fs::write(r.join("f.txt"), "a\nBB\nc\n").unwrap();
+
+    let list = json(r, &["list", "--json", "--base", "main"]);
+    let id = list["hunks"][0]["id"].as_str().unwrap().to_string();
+    let (code, out, err) = revu(r, &["reject", "--base", "main", &id]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(fs::read_to_string(r.join("f.txt")).unwrap(), "a\nb\nc\n");
+    assert!(err.contains("not staged") && err.contains("f.txt"), "{err}");
+
+    // The working tree matches the base again; only the index still has the commit's line.
+    assert!(files(&json(r, &["list", "--json", "--base", "main"])).is_empty());
+    assert!(git(r, &["diff"]).contains("-B"));
+}

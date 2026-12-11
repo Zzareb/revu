@@ -17,6 +17,9 @@ pub struct Outcome {
     pub backup: Option<PathBuf>,
     pub review: Option<ReviewState>,
     pub errors: Vec<String>,
+    /// Branch review: files reverted in the working tree whose revert could not
+    /// also be staged (the index holds other edits to those lines).
+    pub unstaged: Vec<String>,
 }
 
 /// Stage accepted hunks and revert rejected ones. The full original diff is
@@ -63,6 +66,14 @@ pub fn write(root: &Path, review: &Review, apply_changes: bool) -> Result<Outcom
     Ok(out)
 }
 
+/// Warning for a branch-review revert that is in the working tree only.
+pub fn unstaged_note(path: &str) -> String {
+    format!(
+        "{path}: reverted in the working tree but not staged, because it has other uncommitted edits \
+         in those lines; check `git diff -- {path}` and stage the revert with `git add -p -- {path}`"
+    )
+}
+
 /// Move a file to `.revu/trash/<ts>/` instead of deleting it.
 fn trash(root: &Path, dir: &Path, ts: u128, path: &str) -> Result<()> {
     let src = root.join(path);
@@ -102,9 +113,11 @@ fn revert_to_base(root: &Path, dir: &Path, ts: u128, f: &FileDiff, rejected: &[u
             let patch = f.patch(rejected);
             git_stdin(root, &["apply", "-R", "--whitespace=nowarn", "-"], &patch)?;
             // Stage the revert too. This only fails when the index holds a different
-            // version of these lines (e.g. partly staged edits); the working tree is
-            // reverted either way.
-            let _ = git_stdin(root, &["apply", "-R", "--cached", "--whitespace=nowarn", "-"], &patch);
+            // version of these lines (e.g. uncommitted edits on top of a committed
+            // hunk); the working tree is reverted either way, so report it.
+            if git_stdin(root, &["apply", "-R", "--cached", "--whitespace=nowarn", "-"], &patch).is_err() {
+                out.unstaged.push(path.to_string());
+            }
             out.reverted += rejected.len();
         }
     }
