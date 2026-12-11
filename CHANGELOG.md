@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Mouse: click a file or a line, scroll with the wheel. `mouse = false` turns it off.
+- Hunks count as seen once the cursor has been on them: the top bar shows `12/40 seen` and the file list shows files
+  not seen in full in bold.
+- `snippets = [...]` in the config: Tab in an empty comment inserts the next one.
+- `revu --watch` rings (bell and OSC 9 notification) when the agent's edits have stopped for 8 seconds.
+
 ## 0.6.0
 
 ### Security
