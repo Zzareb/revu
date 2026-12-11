@@ -172,10 +172,108 @@ pub fn github_review(st: &ReviewState) -> serde_json::Value {
     serde_json::json!({ "event": "COMMENT", "body": body, "comments": comments })
 }
 
-/// Post the last review on pull request `pr` with the GitHub CLI (`gh`).
-/// Line comments only land on lines that are part of the pull request's diff,
-/// so this is meant for branch reviews (`revu --base <the PR's base>`) of
-/// committed work.
+/// `owner/repo` of the GitHub repository behind the `origin` remote (or the
+/// first remote on github.com), read from git so nothing else is needed.
+pub fn github_repo(root: &Path) -> Result<String> {
+    let remotes = git_out(root, &["remote"])?;
+    let mut names: Vec<&str> = remotes.lines().collect();
+    names.sort_by_key(|n| *n != "origin");
+    for name in names {
+        let url = git_out(root, &["remote", "get-url", name]).unwrap_or_default();
+        if let Some(r) = parse_github_url(url.trim()) {
+            return Ok(r);
+        }
+    }
+    bail!("no remote of this repository is on github.com (looked at `git remote -v`)")
+}
+
+/// `owner/repo` from `git@github.com:o/r.git`, `https://github.com/o/r`, `ssh://git@github.com/o/r.git`.
+pub fn parse_github_url(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("git@github.com:")
+        .or_else(|| url.split_once("github.com/").map(|(_, r)| r))
+        .or_else(|| url.split_once("github.com:").map(|(_, r)| r))?;
+    let rest = rest.trim_end_matches('/').trim_end_matches(".git");
+    let mut parts = rest.split('/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    (!owner.is_empty() && !repo.is_empty() && parts.next().is_none()).then(|| format!("{owner}/{repo}"))
+}
+
+/// How to talk to the GitHub API: the `gh` CLI when it is installed and signed
+/// in, else curl with a token from GH_TOKEN or GITHUB_TOKEN.
+enum Api {
+    Gh,
+    Curl(String),
+}
+
+fn works(cmd: &str, args: &[&str]) -> bool {
+    std::process::Command::new(cmd)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn api_access() -> Option<Api> {
+    if works("gh", &["auth", "status"]) {
+        return Some(Api::Gh);
+    }
+    let token = ["GH_TOKEN", "GITHUB_TOKEN"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))?;
+    works("curl", &["--version"]).then_some(Api::Curl(token))
+}
+
+impl Api {
+    /// Call `path` (e.g. `repos/o/r/pulls`), with `body` as the JSON request body.
+    fn call(&self, root: &Path, method: &str, path: &str, body: Option<&Path>) -> Result<String> {
+        use std::io::Write;
+        let out = match self {
+            Api::Gh => {
+                let mut c = std::process::Command::new("gh");
+                c.current_dir(root).args(["api", "-X", method, path]);
+                if let Some(b) = body {
+                    c.arg("--input").arg(b);
+                }
+                c.output().context("running gh")?
+            }
+            Api::Curl(token) => {
+                let mut c = std::process::Command::new("curl");
+                c.current_dir(root)
+                    .args(["-sS", "--fail-with-body", "-X", method, "-K", "-"])
+                    .args(["-H", "Accept: application/vnd.github+json"])
+                    .arg(format!("https://api.github.com/{path}"));
+                if let Some(b) = body {
+                    c.args(["-H", "Content-Type: application/json", "--data-binary"]).arg(format!("@{}", b.display()));
+                }
+                // The token goes through stdin, so it never shows in the process list.
+                let mut child = c
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .context("running curl")?;
+                child
+                    .stdin
+                    .take()
+                    .expect("piped")
+                    .write_all(format!("header = \"Authorization: Bearer {token}\"\n").as_bytes())?;
+                child.wait_with_output()?
+            }
+        };
+        if !out.status.success() {
+            let msg = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+            bail!("GitHub API {method} {path}: {}", msg.trim());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
+/// Post the last review on pull request `pr` (default: the open one for the
+/// current branch). Uses `gh` when it is installed and signed in, else a token
+/// from GH_TOKEN or GITHUB_TOKEN with curl. With neither, it saves the request
+/// in `.revu/github-review.json` and says how to post it. Line comments only
+/// land on lines that are part of the pull request's diff, so this is meant
+/// for branch reviews (`revu --base <the PR's base>`) of committed work.
 pub fn export_github(root: &Path, pr: Option<u64>, dry_run: bool) -> Result<String> {
     let Some(st) = state::load(root)? else {
         bail!("no review has been written yet");
@@ -184,6 +282,7 @@ pub fn export_github(root: &Path, pr: Option<u64>, dry_run: bool) -> Result<Stri
     if dry_run {
         return Ok(serde_json::to_string_pretty(&payload)?);
     }
+    let repo = github_repo(root)?;
     if st.base.is_none() {
         eprintln!(
             "revu: warning: review {} is not a branch review; its line numbers may not match the pull request.",
@@ -193,41 +292,56 @@ pub fn export_github(root: &Path, pr: Option<u64>, dry_run: bool) -> Result<Stri
     if !git(root).args(["diff", "--quiet", "HEAD"]).status()?.success() {
         eprintln!("revu: warning: uncommitted changes: comments may land on lines the pull request does not have yet.");
     }
+    let file = state::ensure_dir(root)?.join("github-review.json");
+    fs::write(&file, serde_json::to_vec_pretty(&payload)?)?;
+    let rel = file.strip_prefix(root).unwrap_or(&file).display().to_string();
+    let Some(api) = api_access() else {
+        let n = pr.map_or("<PR number>".to_string(), |n| n.to_string());
+        bail!(
+            "cannot reach GitHub: the `gh` CLI is not installed or not signed in (`gh auth login`), and GH_TOKEN / \
+             GITHUB_TOKEN is not set. The review is saved in {rel}; post it with either:\n  \
+             gh api repos/{repo}/pulls/{n}/reviews --input {rel}\n  \
+             curl -X POST -H \"Authorization: Bearer $GITHUB_TOKEN\" \
+             https://api.github.com/repos/{repo}/pulls/{n}/reviews --data-binary @{rel}"
+        );
+    };
     let pr = match pr {
         Some(n) => n,
-        None => current_pr(root)?,
+        None => current_pr(root, &api, &repo)?,
     };
-    let file = state::ensure_dir(root)?.join("github-review.json");
-    fs::write(&file, serde_json::to_vec(&payload)?)?;
-    let out = std::process::Command::new("gh")
-        .current_dir(root)
-        .args(["api", "-X", "POST", &format!("repos/{{owner}}/{{repo}}/pulls/{pr}/reviews"), "--input"])
-        .arg(&file)
-        .args(["--jq", ".html_url"])
-        .output()
-        .context("running gh (the GitHub CLI); install it from https://cli.github.com")?;
+    let out = api.call(root, "POST", &format!("repos/{repo}/pulls/{pr}/reviews"), Some(&file))?;
     let _ = fs::remove_file(&file);
-    if !out.status.success() {
-        bail!("gh: {}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+    Ok(v["html_url"].as_str().map_or_else(|| format!("posted on pull request #{pr}"), str::to_string))
 }
 
-/// The open pull request for the current branch.
-fn current_pr(root: &Path) -> Result<u64> {
+/// The open pull request whose head is the current branch.
+fn current_pr(root: &Path, api: &Api, repo: &str) -> Result<u64> {
     let branch = git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
-    let out = std::process::Command::new("gh")
-        .current_dir(root)
-        .args(["api", "repos/{owner}/{repo}/pulls?state=open&per_page=100", "--jq"])
-        .arg(format!(".[] | select(.head.ref == \"{}\") | .number", branch.replace('\\', "\\\\").replace('"', "\\\"")))
-        .output()
-        .context("running gh (the GitHub CLI); install it from https://cli.github.com")?;
-    if !out.status.success() {
-        bail!("gh: {}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    let s = String::from_utf8_lossy(&out.stdout);
-    match s.split_whitespace().next().and_then(|n| n.parse().ok()) {
+    let owner = repo.split('/').next().unwrap_or_default();
+    let out = api.call(root, "GET", &format!("repos/{repo}/pulls?state=open&head={owner}:{branch}"), None)?;
+    let v: serde_json::Value = serde_json::from_str(&out).context("reading the pull request list")?;
+    match v.as_array().and_then(|a| a.first()).and_then(|p| p["number"].as_u64()) {
         Some(n) => Ok(n),
-        None => bail!("no open pull request for branch {branch}; pass --pr <number>"),
+        None => bail!("no open pull request from branch {branch} in {repo}; pass --pr <number>"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_github_url;
+
+    #[test]
+    fn reads_owner_and_repo_from_remote_urls() {
+        for url in [
+            "git@github.com:Zzareb/revu.git",
+            "https://github.com/Zzareb/revu",
+            "https://github.com/Zzareb/revu.git/",
+            "ssh://git@github.com/Zzareb/revu.git",
+        ] {
+            assert_eq!(parse_github_url(url).as_deref(), Some("Zzareb/revu"), "{url}");
+        }
+        assert_eq!(parse_github_url("https://gitlab.com/a/b"), None);
+        assert_eq!(parse_github_url("https://github.com/a"), None);
     }
 }
