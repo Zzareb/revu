@@ -116,7 +116,15 @@ fn keep_copy(root: &Path, dir: &Path, ts: u128, path: &str) -> Result<()> {
 
 /// Branch review: undo rejected hunks relative to the merge-base, in the
 /// working tree and (where it holds the same content) the index.
-fn revert_to_base(root: &Path, dir: &Path, ts: u128, f: &FileDiff, rejected: &[usize], b: &Base, out: &mut Outcome) -> Result<()> {
+fn revert_to_base(
+    root: &Path,
+    dir: &Path,
+    ts: u128,
+    f: &FileDiff,
+    rejected: &[usize],
+    b: &Base,
+    out: &mut Outcome,
+) -> Result<()> {
     let path = f.path.as_str();
     match f.kind {
         FileKind::Untracked => {

@@ -66,7 +66,11 @@ pub struct Selection {
 }
 
 /// Resolve a selection to (file, hunk) pairs. Ids may be unique prefixes (min 4 chars).
-pub fn resolve(files: &[FileDiff], ids: &[Vec<String>], sel: &Selection) -> std::result::Result<Vec<(usize, usize)>, String> {
+pub fn resolve(
+    files: &[FileDiff],
+    ids: &[Vec<String>],
+    sel: &Selection,
+) -> std::result::Result<Vec<(usize, usize)>, String> {
     let all: Vec<(usize, usize)> =
         ids.iter().enumerate().flat_map(|(f, hs)| (0..hs.len()).map(move |h| (f, h))).collect();
     if sel.all {
@@ -169,7 +173,10 @@ pub fn list(files: &[FileDiff], json_out: bool, with_diff: bool) -> i32 {
         }
     }
     if std::io::stdout().is_terminal() {
-        eprintln!("\n{n} hunk(s) in {} file(s). `revu show <id>` · `revu accept <id>` · `revu reject <id>`", files.len());
+        eprintln!(
+            "\n{n} hunk(s) in {} file(s). `revu show <id>` · `revu accept <id>` · `revu reject <id>`",
+            files.len()
+        );
     }
     0
 }
@@ -268,7 +275,11 @@ pub fn decide(
         if affected.is_empty() {
             // Nothing applied; the errors below say why.
         } else if d == Decision::Accept && branch {
-            println!("approved {} hunk(s): {} (with --base, accepted hunks stay as they are)", affected.len(), affected.join(" "));
+            println!(
+                "approved {} hunk(s): {} (with --base, accepted hunks stay as they are)",
+                affected.len(),
+                affected.join(" ")
+            );
         } else if d == Decision::Accept {
             println!("staged {} hunk(s): {}", affected.len(), affected.join(" "));
         } else if branch {
@@ -302,7 +313,8 @@ fn review_json(root: &Path, st: Option<&state::ReviewState>, live: Live, with_ma
         v["accepted"] = json!(st.accepted);
         v["rejected"] = json!(st.rejected);
         v["pending"] = json!(st.pending);
-        v["path"] = json!(state::history_path(root, &st.id).strip_prefix(root).unwrap_or(Path::new("")).display().to_string());
+        v["path"] =
+            json!(state::history_path(root, &st.id).strip_prefix(root).unwrap_or(Path::new("")).display().to_string());
         if let Some(d) = st.done_at {
             v["done_at"] = json!(d);
         }
@@ -367,7 +379,13 @@ pub fn feedback(root: &Path, done: bool, json_out: bool) -> Result<i32> {
 }
 
 /// One-shot overview of pending changes and the review state.
-pub fn status(root: &Path, files: &[FileDiff], json_out: bool, base: Option<&Base>, conflicts: &[String]) -> Result<i32> {
+pub fn status(
+    root: &Path,
+    files: &[FileDiff],
+    json_out: bool,
+    base: Option<&Base>,
+    conflicts: &[String],
+) -> Result<i32> {
     let hunks: usize = files.iter().map(|f| f.hunks.len()).sum();
     let (st, live) = state::live(root)?;
     if json_out {
@@ -384,7 +402,13 @@ pub fn status(root: &Path, files: &[FileDiff], json_out: bool, base: Option<&Bas
         return Ok(0);
     }
     match base {
-        Some(b) => println!("changes: {} file(s), {hunks} hunk(s) on {} since {} ({})", files.len(), b.branch, b.name, b.short()),
+        Some(b) => println!(
+            "changes: {} file(s), {hunks} hunk(s) on {} since {} ({})",
+            files.len(),
+            b.branch,
+            b.name,
+            b.short()
+        ),
         None => println!("changes: {} file(s), {hunks} hunk(s) not staged", files.len()),
     }
     let line = match (&st, live) {
@@ -403,7 +427,11 @@ pub fn status(root: &Path, files: &[FileDiff], json_out: bool, base: Option<&Bas
         _ => "none".into(),
     };
     if !conflicts.is_empty() {
-        println!("conflicts: {} unmerged file(s): {}. Resolve them before reviewing.", conflicts.len(), conflicts.join(", "));
+        println!(
+            "conflicts: {} unmerged file(s): {}. Resolve them before reviewing.",
+            conflicts.len(),
+            conflicts.join(", ")
+        );
     }
     println!("review:  {line}");
     Ok(0)

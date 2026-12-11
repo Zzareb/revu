@@ -3,10 +3,10 @@ use clap::{Args, Parser, Subcommand};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use revu::app::{App, Exit};
 use revu::cli::{self, Selection};
+use revu::diff::Base;
 use revu::highlight::Highlighter;
 use revu::review::{Decision, Review};
 use revu::state::{self, Live};
-use revu::diff::Base;
 use revu::{apply, diff, ui};
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -160,7 +160,9 @@ enum Cmd {
     /// Print the diff of hunks
     ///
     /// Select hunks by id, by file (--file), or all of them (--all).
-    #[command(after_long_help = "Examples:\n  revu show 3fa2 9c01\n  revu show --file src/main.rs\n  revu show --all --json")]
+    #[command(
+        after_long_help = "Examples:\n  revu show 3fa2 9c01\n  revu show --file src/main.rs\n  revu show --all --json"
+    )]
     Show(Sel),
     /// Stage hunks (git add, hunk by hunk)
     ///
@@ -174,7 +176,9 @@ enum Cmd {
     /// the hunk is reverted in the working tree and the index, so the revert is
     /// staged as a new change to commit; revu warns when it can only revert the
     /// working tree because the same lines have uncommitted edits.
-    #[command(after_long_help = "Examples:\n  revu reject 3fa2\n  revu reject --file scratch.txt\n  revu reject --base main 9c01")]
+    #[command(
+        after_long_help = "Examples:\n  revu reject 3fa2\n  revu reject --file scratch.txt\n  revu reject --base main 9c01"
+    )]
     Reject(Sel),
     /// Print the open review written by a person, or close it with --done
     ///
@@ -329,7 +333,10 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
             let out = apply::write(&app.root, &app.review, can_apply)?;
             let rel = |p: &std::path::Path| p.strip_prefix(&app.root).unwrap_or(p).display().to_string();
             if branch {
-                println!("revu: reverted {} hunk(s); the reverts are staged as a new change, commit them.", out.reverted);
+                println!(
+                    "revu: reverted {} hunk(s); the reverts are staged as a new change, commit them.",
+                    out.reverted
+                );
             } else if can_apply {
                 println!("revu: staged {} hunk(s), reverted {}.", out.staged, out.reverted);
             }

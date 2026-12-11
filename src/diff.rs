@@ -278,11 +278,8 @@ pub fn parse(text: &[u8]) -> Vec<FileDiff> {
                 FileKind::Deleted => "empty file deleted".to_string(),
                 _ => {
                     f.kind = FileKind::ModeOnly;
-                    let modes: Vec<&str> = f
-                        .header
-                        .lines()
-                        .filter(|l| l.starts_with("old mode") || l.starts_with("new mode"))
-                        .collect();
+                    let modes: Vec<&str> =
+                        f.header.lines().filter(|l| l.starts_with("old mode") || l.starts_with("new mode")).collect();
                     format!("file mode changed ({})", modes.join(" → "))
                 }
             };

@@ -100,7 +100,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let pal = palette(app);
     let area = f.area();
     f.render_widget(Block::new().style(Style::new().bg(pal.bg).fg(pal.fg)), area);
-    let [top, main, bottom] = Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1)]).areas(area);
+    let [top, main, bottom] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1)]).areas(area);
     let list_w = (area.width / 4).clamp(22, 42);
     let [left, right] = Layout::horizontal([Constraint::Length(list_w), Constraint::Min(20)]).areas(main);
 
@@ -178,7 +179,8 @@ fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
     let block = Block::bordered()
         .title(format!(" Files ({}) ", app.review.files.len()))
         .border_style(Style::new().fg(if focused { pal.accent } else { pal.dim }));
-    let list = List::new(items).block(block).highlight_style(Style::new().bg(pal.cursor_bg).add_modifier(Modifier::BOLD));
+    let list =
+        List::new(items).block(block).highlight_style(Style::new().bg(pal.cursor_bg).add_modifier(Modifier::BOLD));
     let mut state = ListState::default().with_selected(Some(app.file));
     f.render_stateful_widget(list, area, &mut state);
 }
@@ -186,12 +188,24 @@ fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
 fn badge(pal: Palette, d: Decision) -> Span<'static> {
     match d {
         Decision::Pending => Span::styled(" ○ PENDING ", Style::new().fg(pal.bg).bg(pal.dim)),
-        Decision::Accept => Span::styled(" ✓ ACCEPTED ", Style::new().fg(pal.bg).bg(pal.add_fg).add_modifier(Modifier::BOLD)),
-        Decision::Reject => Span::styled(" ✗ REJECTED ", Style::new().fg(pal.bg).bg(pal.del_fg).add_modifier(Modifier::BOLD)),
+        Decision::Accept => {
+            Span::styled(" ✓ ACCEPTED ", Style::new().fg(pal.bg).bg(pal.add_fg).add_modifier(Modifier::BOLD))
+        }
+        Decision::Reject => {
+            Span::styled(" ✗ REJECTED ", Style::new().fg(pal.bg).bg(pal.del_fg).add_modifier(Modifier::BOLD))
+        }
     }
 }
 
-fn header_line(pal: Palette, h: &Hunk, idx: usize, total: usize, d: Decision, cursor: bool, width: usize) -> Line<'static> {
+fn header_line(
+    pal: Palette,
+    h: &Hunk,
+    idx: usize,
+    total: usize,
+    d: Decision,
+    cursor: bool,
+    width: usize,
+) -> Line<'static> {
     let bg = if cursor { pal.cursor_bg } else { mix(pal.bg, pal.accent, 0.08) };
     let b = badge(pal, d);
     let mut used = b.content.width();
@@ -382,7 +396,10 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
             Span::styled("[y/N]", Style::new().fg(pal.accent)),
         ]),
         Mode::ConfirmQuit => Line::from(vec![
-            Span::styled(" Quit without writing? Your review will be lost. ", Style::new().fg(pal.del_fg).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                " Quit without writing? Your review will be lost. ",
+                Style::new().fg(pal.del_fg).add_modifier(Modifier::BOLD),
+            ),
             Span::styled("[y/N]", Style::new().fg(pal.accent)),
         ]),
         Mode::Help => Line::from(Span::styled(" press any key to close help", Style::new().fg(pal.dim))),
