@@ -77,3 +77,23 @@ fn after_a_branch_review_only_the_follow_up_is_shown() {
     assert!(out.contains("No changes"), "{out}");
     assert!(revu(root, &["list", "--since-review", "--base", "main"]).2.contains("cannot be used with"));
 }
+
+#[test]
+fn the_review_snapshot_survives_git_gc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.email", "t@example.com"]);
+    git(root, &["config", "user.name", "t"]);
+    fs::write(root.join("a.txt"), "1\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "init"]);
+    // An edit that only lives in the working tree, so the snapshot is the only reference to it.
+    fs::write(root.join("a.txt"), "1\nreviewed\n").unwrap();
+    let r = Review::new(diff::load(root, &[], true, 3).unwrap());
+    let st = apply::write(root, &r, false).unwrap().review.unwrap();
+    assert!(git(root, &["for-each-ref", "refs/revu/"]).contains(&st.id));
+    git(root, &["-c", "gc.reflogExpire=now", "gc", "-q", "--prune=now"]);
+    fs::write(root.join("a.txt"), "1\nreviewed\nfollow-up\n").unwrap();
+    assert_eq!(files(&json(root, &["list", "--since-review", "--json"])), ["a.txt"]);
+}

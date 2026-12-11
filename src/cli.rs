@@ -15,6 +15,9 @@ use std::path::Path;
 
 pub const EXIT_SELECTION: i32 = 2;
 pub const EXIT_NO_REVIEW: i32 = 3;
+/// `revu feedback --done` refused: the open review was not read yet, or is
+/// not the one named.
+pub const EXIT_NOT_READ: i32 = 4;
 
 fn fnv1a(parts: &[&[u8]]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -327,38 +330,84 @@ fn review_json(root: &Path, st: Option<&state::ReviewState>, live: Live, with_ma
 const STALE_BANNER: &str = "> **Stale review:** files changed after this review was written. \
 Line numbers and diffs below may not match the code any more; re-read the code before editing.\n\n";
 
-/// Print the open review, or close it with `done`.
-pub fn feedback(root: &Path, done: bool, json_out: bool) -> Result<i32> {
-    if done {
-        return Ok(match state::mark_done(root) {
-            Ok(st) => {
-                if json_out {
-                    print_json(&review_json(root, Some(&st), Live::Done, false)?);
-                } else {
-                    println!("revu: review {} marked done.", st.id);
-                }
-                0
-            }
-            Err(e) => {
-                if json_out {
-                    print_json(&json!({ "error": e.to_string() }));
-                } else {
-                    eprintln!("revu: {e}");
-                }
-                EXIT_NO_REVIEW
-            }
-        });
+fn report_error(e: &str, json_out: bool) {
+    if json_out {
+        print_json(&json!({ "error": e }));
+    } else {
+        eprintln!("revu: {e}");
     }
+}
+
+/// Close the open review. With `id`, only if it is that review; without,
+/// only if `revu feedback` printed it, so a review written while the agent
+/// was working on an earlier one is not closed unread.
+pub fn done(root: &Path, id: Option<&str>, json_out: bool) -> Result<i32> {
+    let st = match state::load(root)? {
+        Some(st) if st.status == state::Status::Open => st,
+        Some(st) => {
+            report_error(&format!("no open review (the latest, {}, is already done)", st.id), json_out);
+            return Ok(EXIT_NO_REVIEW);
+        }
+        None => {
+            report_error("no review has been written yet", json_out);
+            return Ok(EXIT_NO_REVIEW);
+        }
+    };
+    match id {
+        Some(id) if !st.id.starts_with(id.trim()) || id.trim().is_empty() => {
+            report_error(
+                &format!(
+                    "review {id} is not the open review: the open one is {}. Read it with `revu feedback`.",
+                    st.id
+                ),
+                json_out,
+            );
+            return Ok(EXIT_NOT_READ);
+        }
+        None if !st.read => {
+            report_error(
+                &format!(
+                    "review {} has not been read yet (it may have been written while you worked). \
+                     Run `revu feedback`, address it, then `revu feedback --done {}`.",
+                    st.id, st.id
+                ),
+                json_out,
+            );
+            return Ok(EXIT_NOT_READ);
+        }
+        _ => {}
+    }
+    let st = state::mark_done(root)?;
+    if json_out {
+        print_json(&review_json(root, Some(&st), Live::Done, false)?);
+    } else {
+        println!("revu: review {} marked done.", st.id);
+    }
+    Ok(0)
+}
+
+/// Print the open review.
+pub fn feedback(root: &Path, json_out: bool) -> Result<i32> {
     let (st, live) = state::live(root)?;
     if json_out {
         print_json(&review_json(root, st.as_ref(), live, true)?);
+        if let (Live::Open | Live::Stale, Some(st)) = (live, &st) {
+            state::mark_read(root, st)?;
+        }
         return Ok(0);
     }
     match (live, st) {
         (Live::Open | Live::Stale, Some(st)) => {
+            state::mark_read(root, &st)?;
             if live == Live::Stale {
                 print!("{STALE_BANNER}");
             }
+            println!(
+                "> Review {} ({}). When it is addressed: `revu feedback --done {}`\n",
+                st.id,
+                live.as_str(),
+                st.id
+            );
             print_changed(root, &st);
             print!("{}", state::markdown(root, &st)?);
             Ok(0)

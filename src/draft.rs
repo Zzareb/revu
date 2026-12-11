@@ -39,7 +39,24 @@ pub fn capture(review: &Review, ids: &[Vec<String>], scope: &str) -> Option<Draf
         return None;
     }
     let mut d = Draft { scope: scope.to_string(), note: review.note.clone(), ..Default::default() };
-    for (f, ds) in review.decisions.iter().enumerate() {
+    add_decisions(&mut d, review, ids, |_| true);
+    for (&(f, h, line), text) in &review.comments {
+        d.comments.push(DraftComment { hunk: ids[f][h].clone(), line, text: text.clone() });
+    }
+    Some(d)
+}
+
+/// The decisions on `paths` only, e.g. those that could not be applied when
+/// the review was written, so the next `revu` offers them again. Comments and
+/// the note already went out with the written review.
+pub fn capture_failed(review: &Review, ids: &[Vec<String>], scope: &str, paths: &[String]) -> Option<Draft> {
+    let mut d = Draft { scope: scope.to_string(), ..Default::default() };
+    add_decisions(&mut d, review, ids, |f| paths.contains(&review.files[f].path));
+    (!d.decisions.is_empty()).then_some(d)
+}
+
+fn add_decisions(d: &mut Draft, review: &Review, ids: &[Vec<String>], keep: impl Fn(usize) -> bool) {
+    for (f, ds) in review.decisions.iter().enumerate().filter(|(f, _)| keep(*f)) {
         for (h, x) in ds.iter().enumerate() {
             let v = match x {
                 Decision::Accept => "accept",
@@ -49,10 +66,6 @@ pub fn capture(review: &Review, ids: &[Vec<String>], scope: &str) -> Option<Draf
             d.decisions.insert(ids[f][h].clone(), v.to_string());
         }
     }
-    for (&(f, h, line), text) in &review.comments {
-        d.comments.push(DraftComment { hunk: ids[f][h].clone(), line, text: text.clone() });
-    }
-    Some(d)
 }
 
 /// Save (or remove, when there is nothing to keep) the draft. Returns what was saved.

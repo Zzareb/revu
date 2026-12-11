@@ -190,3 +190,36 @@ fn plugin_version_matches_the_crate() {
     let plugin: Value = serde_json::from_str(include_str!("../plugin/.claude-plugin/plugin.json")).unwrap();
     assert_eq!(plugin["version"], env!("CARGO_PKG_VERSION"), "bump plugin/.claude-plugin/plugin.json too");
 }
+
+#[test]
+fn done_refuses_a_review_nobody_has_read() {
+    let tmp = repo();
+    let root = tmp.path();
+    let r = Review::new(diff::load(root, &[], true, 3).unwrap());
+    let first = apply::write(root, &r, false).unwrap().review.unwrap();
+    // Written but never printed by `revu feedback`.
+    let (code, _, err) = revu(root, &["feedback", "--done"]);
+    assert_eq!(code, 4, "{err}");
+    assert!(err.contains("has not been read"), "{err}");
+    let (code, out, _) = revu(root, &["feedback"]);
+    assert_eq!(code, 0);
+    assert!(out.contains(&format!("revu feedback --done {}", first.id)), "{out}");
+    // A newer review written while the agent worked on the first one.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let second = apply::write(root, &r, false).unwrap().review.unwrap();
+    let (code, _, err) = revu(root, &["feedback", "--done", &first.id]);
+    assert_eq!(code, 4, "{err}");
+    assert!(err.contains(&second.id), "{err}");
+    let (code, _, _) = revu(root, &["feedback", "--done"]);
+    assert_eq!(code, 4);
+    assert_eq!(revu(root, &["feedback", "--done", &second.id]).0, 0);
+    assert_eq!(state::live(root).unwrap().1, Live::Done);
+}
+
+#[test]
+fn install_script_checks_the_same_rust_version_as_cargo() {
+    let cargo = include_str!("../Cargo.toml");
+    let msrv = cargo.lines().find_map(|l| l.strip_prefix("rust-version = ")).unwrap().trim_matches('"');
+    assert!(include_str!("../install.sh").contains(&format!("MIN_RUST=\"{msrv}\"")));
+    assert!(include_str!("../.github/workflows/ci.yml").contains(&format!("rust-toolchain@{msrv}")));
+}
