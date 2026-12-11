@@ -6,6 +6,21 @@ Works with Claude Code, Codex, Cursor, Gemini CLI, Aider, or any agent that can 
 
 ![revu reviewing an agent's changes](docs/screenshot.png)
 
+## Why revu?
+
+Your agent writes code faster than you can read it. Somewhere around the fourth file you start skimming, and by the
+ninth you type "looks good" and hope. Then you spend the afternoon explaining in a chat box which three lines out of
+four hundred were wrong, and the agent cheerfully rewrites the other 397.
+
+revu is the missing half of that conversation. The agent writes; **you review, like a teammate on a pull request**:
+keep the good hunks, throw out the bad ones, leave a note on the exact line that bugs you. Then one command hands it
+all back to the agent as a precise, machine-readable review. It fixes what you flagged, touches nothing you approved,
+and you only ever re-read what changed since last time.
+
+Human reviews, agent revises, repeat until it's right. No copy-pasting diffs into chat, no "undo everything you just
+did", no rubber stamps. Just a tight loop between you and your agent, running in your terminal.
+
+- [Why revu?](#why-revu)
 - [What's a hunk?](#whats-a-hunk)
 - [The loop](#the-loop)
 - [Install](#install)
@@ -47,8 +62,9 @@ cd revu
 ./install.sh
 ```
 
-The script builds and installs the `revu` binary with cargo and, if the `claude` command is found, adds the Claude Code
-plugin. To update later, run `git pull` and then the script again. Options:
+The script builds and installs the `revu` binary with cargo. It then looks for Claude Code (the `claude` command on
+your PATH, or where its installers put it, such as `~/.claude/local/claude`) and checks the installed revu plugin: it
+installs it if missing, updates it if older, enables it if disabled, and leaves it alone if it is current. To update later, run `git pull` and then the script again. Options:
 
 ```bash
 ./install.sh --no-plugin                 # binary only
@@ -97,12 +113,24 @@ claude plugin uninstall revu@revu        # remove the plugin
 ```bash
 revu                 # review working tree changes + untracked files
 revu -U1             # less context: splits edits into smaller hunks
+revu --base main     # review the whole branch since it split from main
 revu --staged        # review what's staged (review-only)
 revu -- HEAD~1       # any git diff arguments (review-only)
 revu --theme Nord    # see --list-themes; press t to cycle live
 ```
 
 In review-only mode nothing in the repo changes; `w` only writes the review.
+
+### Branch reviews
+
+`revu --base main` reviews everything your current branch changes compared to `main`, like a pull-request review:
+commits, staged and unstaged changes, and new files. It diffs against the point where the branch split off (the
+merge-base), so anything `main` gained since then stays out of the way. Any branch, tag or commit works as the base.
+
+- **Accept** approves a hunk and changes nothing.
+- **Reject** reverts the hunk in the working tree and the index, so the revert is staged as a new change: commit it
+  (or let the agent do it while it addresses your notes).
+- The review records the base, and the feedback tells the agent it was a branch review.
 
 | Key | Action |
 |---|---|
@@ -134,6 +162,7 @@ revu list                # every unstaged hunk with its id
 revu show <id>...        # diff of hunks
 revu accept <id>...      # stage hunks       (or --file PATH, --all)
 revu reject <id>...      # revert hunks      (or --file PATH, --all)
+revu list --base main    # any command with --base (before or after it) works on the whole branch
 ```
 
 ```console
@@ -149,6 +178,7 @@ original diff saved: .revu/backup-1797002733955.patch
 - **Hunk ids** are 8 hex characters; any unique prefix of 4+ works. An id is a hash of the file path and the hunk's own
   lines (not its line numbers), so it stays valid while other hunks are accepted or rejected. Use the same `-U` for
   `list` and `accept`/`reject`.
+- With `--base <ref>`, `accept` only approves and `reject` stages a revert, as in the TUI.
 - **Exit codes:** `0` ok, `1` error, `2` unknown or ambiguous id, `3` no open review.
 - `feedback --json` returns `status`, `id`, `created`, counts, `path` and the `markdown`; `list --json --diff` includes
   each hunk's patch.
@@ -173,6 +203,7 @@ original diff saved: .revu/backup-1797002733955.patch
 ## Safety
 
 - Nothing touches the repo until you press `w` and confirm, or an agent runs `accept` / `reject`.
+- Branch reviews never rewrite commits: rejected hunks become a new, staged change on top.
 - Before applying, the full original diff is saved to `.revu/backup-<time>.patch`.
 - Rejected untracked files are moved to `.revu/trash/<time>/`, not deleted.
 - `.revu/` is added to `.git/info/exclude`, so it never shows up in `git status` or in reviews.

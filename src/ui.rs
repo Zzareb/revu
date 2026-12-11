@@ -121,6 +121,13 @@ fn top_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
         Span::styled(" revu ", Style::new().fg(pal.bg).bg(pal.accent).add_modifier(Modifier::BOLD)),
         Span::styled(format!(" {repo} "), Style::new().fg(pal.fg).add_modifier(Modifier::BOLD)),
     ];
+    if let Some(b) = &app.review.base {
+        spans.push(Span::styled(
+            format!(" {} vs {} ", b.branch, b.name),
+            Style::new().fg(pal.bg).bg(pal.warn).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::raw(" "));
+    }
     if !app.can_apply {
         spans.push(Span::styled(" review-only ", Style::new().fg(pal.bg).bg(pal.warn)));
         spans.push(Span::raw(" "));
