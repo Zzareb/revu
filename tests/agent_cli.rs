@@ -387,3 +387,54 @@ fn check_passes_only_when_every_staged_change_was_accepted_in_revu() {
 fn json_any(dir: &Path, args: &[&str]) -> Value {
     serde_json::from_str(&revu(dir, args).1).unwrap()
 }
+
+#[test]
+fn mcp_serves_the_agent_commands_as_tools() {
+    use std::io::{BufRead, BufReader, Write};
+    let tmp = repo();
+    let root = tmp.path();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_revu"))
+        .current_dir(root)
+        .arg("mcp")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    // Each request goes after the notifications given with it.
+    let mut ask_after = |notes: &[Value], msg: Value| -> Value {
+        for n in notes {
+            writeln!(stdin, "{n}").unwrap();
+        }
+        writeln!(stdin, "{msg}").unwrap();
+        serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap()
+    };
+    let init = ask_after(
+        &[],
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "revu");
+    // A notification gets no answer: the next line answers the next request.
+    let initialized = serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    let tools = ask_after(&[initialized], serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    let mut ask = |msg: Value| ask_after(&[], msg);
+    let names: Vec<&str> =
+        tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"list_hunks") && names.contains(&"reply") && names.contains(&"annotate"), "{names:?}");
+
+    let call = |name: &str, args: Value| serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let list = ask(call("list_hunks", serde_json::json!({})));
+    assert_eq!(list["result"]["isError"], false);
+    let listed: Value = serde_json::from_str(list["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let id = listed["hunks"][0]["id"].as_str().unwrap().to_string();
+    let r = ask(call("annotate", serde_json::json!({"id": id, "text": "why"})));
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let r = ask(call("show_hunks", serde_json::json!({"ids": ["zzzz"]})));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let r = ask(serde_json::json!({"jsonrpc":"2.0","id":4,"method":"nope"}));
+    assert_eq!(r["error"]["code"], -32601);
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(json(root, &["list", "--json"])["hunks"][0]["note"], "why");
+}
