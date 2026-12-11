@@ -1,6 +1,6 @@
 //! Rendering.
 
-use crate::app::{App, Mode, Row};
+use crate::app::{App, Focus, Mode, Row};
 use crate::diff::{DiffLine, FileKind, Hunk, LineKind};
 use crate::highlight::{rgb, Spans};
 use crate::review::{Decision, FileStatus};
@@ -167,9 +167,10 @@ fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
             ]))
         })
         .collect();
+    let focused = app.focus == Focus::Files;
     let block = Block::bordered()
         .title(format!(" Files ({}) ", app.review.files.len()))
-        .border_style(Style::new().fg(pal.dim));
+        .border_style(Style::new().fg(if focused { pal.accent } else { pal.dim }));
     let list = List::new(items).block(block).highlight_style(Style::new().bg(pal.cursor_bg).add_modifier(Modifier::BOLD));
     let mut state = ListState::default().with_selected(Some(app.file));
     f.render_stateful_widget(list, area, &mut state);
@@ -258,7 +259,8 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
         Span::styled(file.path.clone(), Style::new().fg(pal.fg).add_modifier(Modifier::BOLD)),
         Span::styled(format!("  {} ", file.kind.label()), Style::new().fg(pal.dim)),
     ]);
-    let block = Block::bordered().title(title).border_style(Style::new().fg(pal.dim));
+    let border = if app.focus == Focus::Diff { pal.accent } else { pal.dim };
+    let block = Block::bordered().title(title).border_style(Style::new().fg(border));
     let inner = block.inner(area);
     f.render_widget(block, area);
     let width = inner.width as usize;
@@ -323,6 +325,18 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
     let line = match &app.mode {
         Mode::Normal => match &app.message {
             Some(m) => Line::from(Span::styled(format!(" {m}"), Style::new().fg(pal.warn))),
+            None if app.focus == Focus::Files => Line::from(key_hints(
+                pal,
+                &[
+                    ("j/k", "pick file"),
+                    ("a", "accept file"),
+                    ("r", "reject file"),
+                    ("u", "undo"),
+                    ("Enter/Tab", "back to diff"),
+                    ("w", "write"),
+                    ("q", "quit"),
+                ],
+            )),
             None => Line::from(key_hints(
                 pal,
                 &[
@@ -331,7 +345,8 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
                     ("u", "undo"),
                     ("c", "comment"),
                     ("n/N", "hunk"),
-                    ("]/[", "file"),
+                    ("J/K", "file"),
+                    ("Tab", "file list"),
                     ("t", "theme"),
                     ("w", "write"),
                     ("q", "quit"),
@@ -374,7 +389,9 @@ fn help(f: &mut Frame, pal: Palette, area: Rect) {
         ("ctrl-d ctrl-u", "half page down / up"),
         ("g G", "top / bottom of file"),
         ("n N", "next / previous hunk"),
-        ("] [  tab", "next / previous file"),
+        ("J K  → ←", "next / previous file"),
+        ("Tab", "focus file list (j/k pick, a/r whole"),
+        ("", "     file, Enter back to diff)"),
         ("", ""),
         ("a", "accept hunk, jump to next pending"),
         ("r", "reject hunk, jump to next pending"),
@@ -391,7 +408,7 @@ fn help(f: &mut Frame, pal: Palette, area: Rect) {
         ("q", "quit without writing"),
     ];
     let w = 62.min(area.width.saturating_sub(4));
-    let h = (keys.len() as u16 + 4).min(area.height.saturating_sub(2));
+    let h = (keys.len() as u16 + 3).min(area.height.saturating_sub(2));
     let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height.saturating_sub(h)) / 2, w, h);
     let lines: Vec<Line> = std::iter::once(Line::default())
         .chain(keys.iter().map(|(k, d)| {

@@ -5,6 +5,10 @@ Accept, reject, or comment, then hand the feedback straight back to the agent.
 
 ![revu reviewing an agent's changes](docs/screenshot.png)
 
+## What's a hunk?
+
+One block of changed lines in a diff, with a few unchanged lines around it for context. An edit in three places of a file is usually three hunks, and revu lets you keep or undo each one separately.
+
 ## The loop
 
 1. Claude (or any agent) edits your code.
@@ -50,7 +54,8 @@ In review-only mode nothing in the repo changes; `w` only writes the feedback fi
 | `j` `k` / arrows | move line |
 | `ctrl-d` `ctrl-u` | half page |
 | `n` `N` | next / previous hunk |
-| `]` `[` / `tab` | next / previous file |
+| `J` `K` / `→` `←` | next / previous file |
+| `Tab` | focus the file list: `j`/`k` pick a file, `a`/`r` accept/reject it whole, `Enter` back to the diff |
 | `a` / `r` | accept / reject hunk, jump to next pending |
 | `A` / `R` | accept / reject whole file |
 | `u` | reset hunk to pending |
