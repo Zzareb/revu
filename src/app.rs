@@ -23,6 +23,13 @@ pub enum Mode {
     ConfirmQuit,
 }
 
+/// Which pane receives movement keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Diff,
+    Files,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
     Quit,
@@ -39,6 +46,7 @@ pub struct App {
     pub scroll: usize,
     pub view_height: usize,
     pub mode: Mode,
+    pub focus: Focus,
     pub input: String,
     pub message: Option<String>,
     pub hl: Highlighter,
@@ -56,6 +64,7 @@ impl App {
             scroll: 0,
             view_height: 20,
             mode: Mode::Normal,
+            focus: Focus::Diff,
             input: String::new(),
             message: None,
             hl,
@@ -244,8 +253,59 @@ impl App {
         None
     }
 
+    /// Keys while the file list has focus: browse files, decide whole files.
+    fn files_key(&mut self, key: KeyEvent) -> Option<Exit> {
+        let n = self.review.files.len();
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down | KeyCode::Char('J') => self.goto_file((self.file + 1).min(n - 1)),
+            KeyCode::Char('k') | KeyCode::Up | KeyCode::Char('K') => self.goto_file(self.file.saturating_sub(1)),
+            KeyCode::Char('g') | KeyCode::Home => self.goto_file(0),
+            KeyCode::Char('G') | KeyCode::End => self.goto_file(n - 1),
+            KeyCode::Enter | KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc | KeyCode::Char('l') | KeyCode::Right => {
+                self.focus = Focus::Diff
+            }
+            KeyCode::Char('a') | KeyCode::Char('A') => {
+                self.review.decide_file(self.file, Decision::Accept);
+                self.goto_file((self.file + 1).min(n - 1));
+            }
+            KeyCode::Char('r') | KeyCode::Char('R') => {
+                self.review.decide_file(self.file, Decision::Reject);
+                self.goto_file((self.file + 1).min(n - 1));
+            }
+            KeyCode::Char('u') => self.review.decide_file(self.file, Decision::Pending),
+            KeyCode::Char('q') => return self.quit_or_confirm(),
+            KeyCode::Char('w') => self.mode = Mode::ConfirmWrite,
+            KeyCode::Char('t') => self.cycle_theme(),
+            KeyCode::Char('C') => {
+                self.input = self.review.note.clone();
+                self.mode = Mode::Note;
+            }
+            KeyCode::Char('?') => self.mode = Mode::Help,
+            _ => {}
+        }
+        None
+    }
+
+    fn quit_or_confirm(&mut self) -> Option<Exit> {
+        if self.review.dirty() {
+            self.mode = Mode::ConfirmQuit;
+            None
+        } else {
+            Some(Exit::Quit)
+        }
+    }
+
+    fn cycle_theme(&mut self) {
+        self.hl.cycle();
+        self.cache.clear();
+        self.message = Some(format!("Theme: {}", self.hl.name()));
+    }
+
     fn normal_key(&mut self, key: KeyEvent, ctrl: bool) -> Option<Exit> {
         self.message = None;
+        if self.focus == Focus::Files {
+            return self.files_key(key);
+        }
         let half = (self.view_height / 2).max(1) as isize;
         let c = self.cursor as isize;
         match key.code {
@@ -253,21 +313,16 @@ impl App {
             KeyCode::Char('u') if ctrl => self.set_cursor(c - half),
             KeyCode::PageDown => self.set_cursor(c + half * 2),
             KeyCode::PageUp => self.set_cursor(c - half * 2),
-            KeyCode::Char('q') | KeyCode::Esc => {
-                if self.review.dirty() {
-                    self.mode = Mode::ConfirmQuit;
-                } else {
-                    return Some(Exit::Quit);
-                }
-            }
+            KeyCode::Char('q') | KeyCode::Esc => return self.quit_or_confirm(),
             KeyCode::Char('j') | KeyCode::Down => self.set_cursor(c + 1),
             KeyCode::Char('k') | KeyCode::Up => self.set_cursor(c - 1),
             KeyCode::Char('g') | KeyCode::Home => self.set_cursor(0),
             KeyCode::Char('G') | KeyCode::End => self.set_cursor(isize::MAX / 2),
             KeyCode::Char('n') => self.next_hunk(true),
             KeyCode::Char('N') | KeyCode::Char('p') => self.next_hunk(false),
-            KeyCode::Tab | KeyCode::Char(']') | KeyCode::Char('l') | KeyCode::Right => self.step_file(true),
-            KeyCode::BackTab | KeyCode::Char('[') | KeyCode::Char('h') | KeyCode::Left => self.step_file(false),
+            KeyCode::Char('J') | KeyCode::Right | KeyCode::Char(']') => self.step_file(true),
+            KeyCode::Char('K') | KeyCode::Left | KeyCode::Char('[') => self.step_file(false),
+            KeyCode::Tab | KeyCode::BackTab => self.focus = Focus::Files,
             KeyCode::Char('a') => self.decide(Decision::Accept),
             KeyCode::Char('r') => self.decide(Decision::Reject),
             KeyCode::Char('u') => {
@@ -295,11 +350,7 @@ impl App {
                 self.input = self.review.note.clone();
                 self.mode = Mode::Note;
             }
-            KeyCode::Char('t') => {
-                self.hl.cycle();
-                self.cache.clear();
-                self.message = Some(format!("Theme: {}", self.hl.name()));
-            }
+            KeyCode::Char('t') => self.cycle_theme(),
             KeyCode::Char('w') => self.mode = Mode::ConfirmWrite,
             KeyCode::Char('?') => self.mode = Mode::Help,
             _ => {}
