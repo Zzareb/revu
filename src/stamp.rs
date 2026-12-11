@@ -38,7 +38,8 @@ fn md5_of(root: &Path, path: &str, m: &fs::Metadata) -> Option<String> {
     } else {
         Vec::new()
     };
-    Some(format!("{:x}", Md5::digest(&bytes)))
+    // Lowercase hex, built by hand: digest 0.11 arrays don't implement LowerHex.
+    Some(Md5::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Stamp one file as it is now.
@@ -79,4 +80,16 @@ pub fn changed(root: &Path, s: &Stamp) -> bool {
 /// Paths whose content changed since they were stamped.
 pub fn changed_paths(root: &Path, stamps: &[Stamp]) -> Vec<String> {
     stamps.iter().filter(|s| changed(root, s)).map(|s| s.path.clone()).collect()
+}
+
+#[cfg(test)]
+mod md5_tests {
+    /// Stamps saved by earlier versions must still compare equal: same lowercase hex as before.
+    #[test]
+    fn md5_is_lowercase_hex() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "abc").unwrap();
+        let m = std::fs::symlink_metadata(dir.path().join("a")).unwrap();
+        assert_eq!(super::md5_of(dir.path(), "a", &m).unwrap(), "900150983cd24fb0d6963f7d28e17f72");
+    }
 }

@@ -1,18 +1,9 @@
 # Changelog
 
-## Unreleased
-
-### Added
-- The key help (`F1`) ends with the version, the copyright and the license (MIT).
-
-### Changed
-- `install.sh` asks before installing the Claude Code plugin and offers to register `revu mcp` as an MCP server for
-  all projects (`claude mcp add --scope user`), skipping it when already there. `--yes` answers yes to both,
-  `--no-mcp` skips the server; without a terminal it installs the plugin as before and prints the MCP command.
-
 ## 0.7.0
 
 ### Added
+- The key help (`F1`) ends with the version, the copyright and the license (MIT).
 - `F1` (as well as `?`) opens the key help, now grouped by section, in two columns on wide terminals and
   scrollable with `j` / `k` on short ones.
 - Mouse: click a file or a line, scroll with the wheel. `mouse = false` turns it off.
@@ -32,6 +23,10 @@
   `cargo binstall` metadata.
 
 ### Changed
+- `install.sh` asks before installing the Claude Code plugin and offers to register `revu mcp` as an MCP server for
+  all projects (`claude mcp add --scope user`), skipping it when already there. `--yes` answers yes to both,
+  `--no-mcp` skips the server; without a terminal it installs the plugin as before and prints the MCP command.
+- Dependencies: ratatui 0.30, toml 1.2, two-face 0.5 (bat 0.27 syntaxes and themes), md-5 0.11.
 - GitHub Actions are pinned by commit SHA and kept up to date by Dependabot, with the Rust dependencies.
 
 ## 0.6.0
