@@ -252,6 +252,20 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Review a GitHub pull request: fetch it, switch to it, open the reviewer
+    ///
+    /// Fetches the PR with plain git (no gh needed), switches to a local branch
+    /// `pr-<N>` at its head, and runs `revu --base <its base>`. Rejected hunks
+    /// are reverted and staged on that branch; `revu export --pr <N>` posts the
+    /// review on the PR.
+    #[command(after_long_help = "Examples:\n  revu pr 42\n  revu pr 42 --into develop")]
+    Pr {
+        /// Pull request number
+        number: u64,
+        /// Base branch to compare with (default: the PR's base, else the remote's default branch)
+        #[arg(long, value_name = "BRANCH")]
+        into: Option<String>,
+    },
     /// Exit 1 if staged changes were not accepted in revu (for a pre-commit hook)
     ///
     /// Each file revu stages on an accept is remembered as it was staged. A staged
@@ -406,6 +420,7 @@ impl Cmd {
             Cmd::Reply { .. } => "reply",
             Cmd::Annotate { .. } => "annotate",
             Cmd::Check { .. } => "check",
+            Cmd::Pr { .. } => "pr",
             Cmd::Undo { .. } => "undo",
             Cmd::Commit { .. } => "commit",
             Cmd::Export { .. } => "export",
@@ -544,6 +559,18 @@ fn run() -> Result<i32> {
             }
             println!("revu: {verb} {} item(s), {} KB.", c.removed.len(), c.bytes / 1024);
             Ok(0)
+        }
+        Some(Cmd::Pr { number, into }) => {
+            let co = revu::housekeeping::checkout_pr(&root, *number, into.as_deref())?;
+            eprintln!("revu: pull request #{number} is on branch {}, reviewed against {}", co.branch, co.base);
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .current_dir(&root)
+                .args(["--base", &co.base])
+                .status()?;
+            if status.success() {
+                eprintln!("revu: post the review on the pull request with `revu export --pr {number}`");
+            }
+            Ok(status.code().unwrap_or(1))
         }
         Some(Cmd::Check { json }) => {
             let missing: Vec<String> =

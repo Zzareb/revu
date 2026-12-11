@@ -136,3 +136,55 @@ fn export_without_gh_or_token_saves_the_review_and_explains() {
         serde_json::from_str(&fs::read_to_string(root.join(".revu/github-review.json")).unwrap()).unwrap();
     assert_eq!(saved["event"], "COMMENT");
 }
+
+#[test]
+fn revu_pr_fetches_the_pull_request_and_switches_to_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up.git");
+    let work = tmp.path().join("work");
+    let g = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    g(tmp.path(), &["init", "-q", "--bare", "-b", "main", up.to_str().unwrap()]);
+    g(tmp.path(), &["init", "-q", "-b", "main", work.to_str().unwrap()]);
+    g(&work, &["config", "user.email", "t@example.com"]);
+    g(&work, &["config", "user.name", "t"]);
+    // A github.com remote, served from the local bare repository.
+    g(&work, &["config", &format!("url.{}.insteadOf", up.display()), "https://github.com/o/r"]);
+    g(&work, &["remote", "add", "origin", "https://github.com/o/r"]);
+    std::fs::write(work.join("a.txt"), "one\n").unwrap();
+    g(&work, &["add", "."]);
+    g(&work, &["commit", "-qm", "init"]);
+    g(&work, &["push", "-q", "origin", "main"]);
+    // The pull request: a commit published as refs/pull/7/head.
+    g(&work, &["switch", "-q", "-c", "feature"]);
+    std::fs::write(work.join("a.txt"), "one\ntwo\n").unwrap();
+    g(&work, &["commit", "-qam", "feature"]);
+    let head = g(&work, &["rev-parse", "HEAD"]);
+    g(&work, &["push", "-q", "origin", "feature:refs/pull/7/head"]);
+    g(&work, &["switch", "-q", "main"]);
+    g(&work, &["branch", "-q", "-D", "feature"]);
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_revu"))
+        .current_dir(&work)
+        .args(["pr", "7"])
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env("PATH", std::env::var("PATH").unwrap())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("pull request #7 is on branch pr-7, reviewed against origin/main"), "{err}");
+    assert_eq!(g(&work, &["branch", "--show-current"]), "pr-7");
+    assert_eq!(g(&work, &["rev-parse", "HEAD"]), head);
+
+    // Uncommitted changes stop it before switching branches.
+    g(&work, &["switch", "-q", "main"]);
+    std::fs::write(work.join("a.txt"), "dirty\n").unwrap();
+    let out =
+        std::process::Command::new(env!("CARGO_BIN_EXE_revu")).current_dir(&work).args(["pr", "7"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("commit or stash"));
+}
