@@ -8,6 +8,8 @@
   not seen in full in bold.
 - `snippets = [...]` in the config: Tab in an empty comment inserts the next one.
 - `revu --watch` rings (bell and OSC 9 notification) when the agent's edits have stopped for 8 seconds.
+- `revu pr <n>`: fetches a GitHub pull request with git, switches to a local `pr-<n>` branch and reviews it against its
+  base; `revu export --pr <n>` then posts the review.
 - `revu check`: exits 1 when staged changes were not accepted in revu, for a pre-commit hook.
 - Homebrew (`brew tap zzareb/revu https://github.com/Zzareb/revu && brew install revu`), updated by each release, and
   `cargo binstall` metadata.

@@ -139,6 +139,7 @@ claude plugin uninstall revu@revu        # remove the plugin
 revu                 # review working tree changes + untracked files
 revu -U1             # less context: splits edits into smaller hunks
 revu --base main     # review the whole branch since it split from main
+revu pr 42           # fetch GitHub pull request #42, switch to it, review it against its base
 revu --staged        # review what's staged (review-only)
 revu -- HEAD~1       # any git diff arguments (review-only)
 revu --theme Nord    # see --list-themes; press t to cycle live
@@ -171,6 +172,14 @@ Long lines wrap (`↪`) instead of being cut off. While typing a comment: `←` 
 `ctrl-u` / `ctrl-k` delete to the start / end. Pasting text with line breaks does not submit the comment.
 
 In review-only mode nothing in the repo changes; `w` only writes the review.
+
+### Pull requests
+
+`revu pr 42` reviews a GitHub pull request locally, for example one a cloud agent opened. It fetches the PR with plain
+`git fetch` (no gh needed), switches to a local branch `pr-42` at its head, and opens `revu --base <its base>`. The base
+comes from `--into BRANCH`, else from the GitHub API when gh or a token is available, else the remote's default branch.
+Rejected hunks are reverted and staged on `pr-42` (commit and push them to the PR if you want), and
+`revu export --pr 42` posts your comments as a review on the PR. It stops if you have uncommitted changes.
 
 ### Branch reviews
 
