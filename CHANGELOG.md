@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0
+## 0.6.0
 
 ### Security
 - Changes under review can no longer hide themselves: `.revu.toml` is read as committed in the base of the review,

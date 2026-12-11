@@ -372,7 +372,7 @@ small pty recorder. Each one is recorded with `python3 docs/demo/rec.py docs/dem
 ### Releasing
 
 Bump the version in `Cargo.toml` and `plugin/.claude-plugin/plugin.json` (a test keeps them equal), add the
-`## <version>` section to `CHANGELOG.md`, merge, then tag: `git tag v0.5.0 && git push origin v0.5.0`. The Release
+`## <version>` section to `CHANGELOG.md`, merge, then tag: `git tag v0.6.0 && git push origin v0.6.0`. The Release
 workflow checks the tag against `Cargo.toml`, builds static Linux (musl) and macOS binaries for x86_64 and arm64, and
 publishes them with their SHA-256 on a GitHub release whose notes come from the changelog.
 
