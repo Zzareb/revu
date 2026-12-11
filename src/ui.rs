@@ -726,6 +726,7 @@ fn help(f: &mut Frame, pal: Palette, area: Rect) {
         ("", ""),
         ("i", "the agent's replies to the last review"),
         ("L", "reload from disk, keeping your decisions"),
+        ("e", "open the file at this line in $EDITOR"),
         ("/", "search lines (in the file list: filter)"),
         ("s", "side by side / unified"),
         ("h", "hide / show decided files"),

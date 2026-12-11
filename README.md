@@ -189,6 +189,7 @@ merge-base), so anything `main` gained since then stays out of the way. Any bran
 | `h` | hide / show decided files |
 | `i` | the agent's replies to the last review |
 | `L` | reload from disk, keeping your decisions |
+| `e` | open the file at this line in `$VISUAL` / `$EDITOR`, then reload |
 | `t` | cycle theme |
 | `w` | write |
 | `?` | help |
