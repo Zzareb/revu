@@ -11,14 +11,81 @@ use revu::{apply, diff, ui};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-/// Review code changes hunk by hunk: accept, reject, comment. Then write:
-/// accepted hunks are staged, rejected ones reverted, and your notes saved to
-/// .revu/feedback.md for your coding agent to act on.
-///
-/// Without a command, opens the interactive reviewer. The commands are for
-/// coding agents and scripts; run `revu guide` for agent instructions.
+const ABOUT: &str = "Review your coding agent's changes hunk by hunk, then hand the feedback back to it";
+
+const LONG_ABOUT: &str = "\
+revu: `git add -p` for the age of coding agents.
+
+Your agent writes code faster than you can read it. revu lets you review its
+changes like a teammate's pull request, one hunk (one block of changed lines)
+at a time: keep the good ones, throw out the bad ones, and leave a note on the
+exact line that bugs you. Then it hands everything back to the agent as a
+precise review, so it fixes what you flagged and leaves the rest alone.
+
+THE LOOP
+  1. Your agent edits your code.
+  2. Run `revu` (no command) and step through every hunk:
+     a accept, r reject, c comment on a line, C overall note.
+  3. Press w to write:
+     - accepted hunks are staged (git add),
+     - rejected hunks are reverted (new files go to .revu/trash/),
+     - your notes become the open review in .revu/feedback.md.
+  4. Tell the agent to act on it. In Claude Code: /revu:feedback.
+     Any other agent: \"Run `revu feedback` and address the review.\"
+     It fixes what you flagged and closes the review with `revu feedback --done`.
+  5. Run `revu` again to review only the follow-up.
+
+BRANCH REVIEWS
+  `revu --base main` reviews everything the current branch changes compared to
+  main: commits, staged and unstaged changes, new files. The diff starts where
+  the branch split off (the merge-base), so what main gained since stays out.
+  Accept only approves; reject reverts the hunk and stages the revert as a new
+  change to commit. Commits are never rewritten.
+
+FOR AGENTS AND SCRIPTS
+  The commands below let an agent list hunks by id, show them, accept or reject
+  them, and read the review. `revu guide` prints full instructions to paste into
+  AGENTS.md or CLAUDE.md.";
+
+const AFTER_HELP: &str = "Run `revu --help` for how revu works, the keys and examples.";
+
+const AFTER_LONG_HELP: &str = "\
+KEYS (press ? in the reviewer)
+  j k / arrows   move line              ctrl-d ctrl-u  half page
+  n N            next / prev hunk       J K / -> <-    next / prev file
+  a r            accept / reject hunk   A R            accept / reject file
+  u              reset to pending       Tab            focus the file list
+  c              comment on line        x              delete comment
+  C              overall note           t              cycle theme
+  w              write                  q              quit without writing
+
+EXAMPLES
+  revu                           review uncommitted changes and new files
+  revu -U1                       less context: smaller hunks
+  revu --base main               review the whole branch since it left main
+  revu --staged                  review what's staged (review-only)
+  revu -- HEAD~1                 any git diff arguments (review-only)
+  revu list --json               agents: hunks with their ids
+  revu reject 3fa2 --file a.rs   agents: revert one hunk and a whole file
+  revu feedback                  agents: read the open review
+  revu status                    pending changes and review state
+
+SAFETY
+  Before changing anything, revu saves the full diff to .revu/backup-<time>.patch.
+  Rejected new files are moved to .revu/trash/, never deleted. Review-only modes
+  (--staged, git diff arguments) never touch the repository.
+
+More: https://github.com/Zzareb/revu";
+
 #[derive(Parser)]
-#[command(name = "revu", version)]
+#[command(
+    name = "revu",
+    version,
+    about = ABOUT,
+    long_about = LONG_ABOUT,
+    after_help = AFTER_HELP,
+    after_long_help = AFTER_LONG_HELP
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -77,6 +144,11 @@ impl Sel {
 #[derive(Subcommand)]
 enum Cmd {
     /// List unstaged hunks with their ids
+    ///
+    /// Each hunk gets a short id that stays valid while other hunks are accepted
+    /// or rejected. Pass the same -U to `list` and to `accept`/`reject`.
+    /// With --base, lists every hunk on the branch since it split from REF.
+    #[command(after_long_help = "Examples:\n  revu list\n  revu list --json --diff\n  revu list --base main")]
     List {
         /// Machine-readable output
         #[arg(long)]
@@ -86,12 +158,29 @@ enum Cmd {
         diff: bool,
     },
     /// Print the diff of hunks
+    ///
+    /// Select hunks by id, by file (--file), or all of them (--all).
+    #[command(after_long_help = "Examples:\n  revu show 3fa2 9c01\n  revu show --file src/main.rs\n  revu show --all --json")]
     Show(Sel),
     /// Stage hunks (git add, hunk by hunk)
+    ///
+    /// Accepted hunks are staged so the next `revu` only shows what is left.
+    /// With --base, accepting only approves the hunk: nothing changes.
+    #[command(after_long_help = "Examples:\n  revu accept 3fa2\n  revu accept --file README.md\n  revu accept --all")]
     Accept(Sel),
     /// Revert hunks in the working tree (new files are moved to .revu/trash/)
+    ///
+    /// The full diff is saved to .revu/backup-<time>.patch first. With --base,
+    /// the hunk is reverted in the working tree and the index, so the revert is
+    /// staged as a new change to commit; revu warns when it can only revert the
+    /// working tree because the same lines have uncommitted edits.
+    #[command(after_long_help = "Examples:\n  revu reject 3fa2\n  revu reject --file scratch.txt\n  revu reject --base main 9c01")]
     Reject(Sel),
     /// Print the open review written by a person, or close it with --done
+    ///
+    /// This is how the agent reads what you decided in the reviewer: which hunks
+    /// were rejected, your line comments and your overall note. After addressing
+    /// it, the agent runs `revu feedback --done`. Exit code 3 means no open review.
     Feedback {
         /// Mark the open review as addressed
         #[arg(long)]
@@ -101,6 +190,8 @@ enum Cmd {
         json: bool,
     },
     /// Summary of unstaged changes and the review state (none, open, stale, done)
+    ///
+    /// A review is stale when the code changed after it was written.
     Status {
         /// Machine-readable output
         #[arg(long)]
