@@ -10,6 +10,7 @@
 //! context = 3                    # lines of context around changes (-U)
 //! ignore = ["Cargo.lock", "**/*.snap"]   # never shown, never changed by revu
 //! accept = ["package-lock.json"] # accepted in advance in the reviewer
+//! agent_accept = false         # only a person, in the reviewer, accepts changes
 //! icons = "ascii"                # plain ASCII marks, for fonts without ✓ ✗ ◐
 //!
 //! [colors]                       # override the theme's interface colors
@@ -30,6 +31,7 @@ pub const FILE: &str = ".revu.toml";
 struct Raw {
     theme: Option<String>,
     context: Option<u32>,
+    agent_accept: Option<bool>,
     #[serde(default)]
     ignore: Vec<String>,
     #[serde(default)]
@@ -119,6 +121,8 @@ impl RawColors {
 pub struct Config {
     pub theme: Option<String>,
     pub context: Option<u32>,
+    /// `false`: `revu accept` (agents, scripts) is refused; only a person in the reviewer accepts.
+    pub agent_accept: bool,
     pub icons: Icons,
     pub colors: Colors,
     /// Something the person should know about the settings in use.
@@ -213,6 +217,7 @@ impl Config {
         Ok(Config {
             theme: repo.theme.or(user.theme),
             context: repo.context.or(user.context),
+            agent_accept: repo.agent_accept.or(user.agent_accept).unwrap_or(true),
             icons: repo.icons.or(user.icons).unwrap_or_default(),
             colors: repo.colors.merge(user.colors)?,
             notice,

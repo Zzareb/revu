@@ -51,6 +51,8 @@ revu reject <id>...       # revert them         (also: --file PATH, --all)
   to `.revu/backup-<time>.patch` and moves rejected new files to `.revu/trash/`.
   `revu undo` puts back the files of the last accept, reject or write (only
   when the user asks).
+- If `revu accept` says accepting from the command line is turned off, the
+  project wants a person to accept: leave those hunks for the review.
 - Exit codes: 0 ok, 1 error, 2 unknown or ambiguous id, 3 no open review,
   4 `feedback --done` refused (the open review is not the one you read).
 
