@@ -119,8 +119,8 @@ pub fn clean(root: &Path, keep: usize, days: u64, dry_run: bool) -> Result<Clean
         }
     }
     for (name, p) in entries(&d.join("undo")) {
-        if old(&name) {
-            let id = name.trim_end_matches(".json").to_string();
+        let id = name.trim_end_matches(".json").to_string();
+        if old(&name) && state::valid_id(&id) {
             remove(p, &mut out)?;
             out.refs.push(format!("refs/revu/undo/{id}-worktree"));
             out.refs.push(format!("refs/revu/undo/{id}-index"));
@@ -128,7 +128,7 @@ pub fn clean(root: &Path, keep: usize, days: u64, dry_run: bool) -> Result<Clean
     }
     let current = state::load(root)?.filter(|s| s.status == Status::Open).map(|s| s.id);
     for (st, _) in state::history(root)?.into_iter().skip(keep) {
-        if Some(&st.id) == current.as_ref() {
+        if Some(&st.id) == current.as_ref() || !state::valid_id(&st.id) {
             continue;
         }
         for ext in ["md", "json"] {
@@ -219,7 +219,10 @@ fn api_access() -> Option<Api> {
     if works("gh", &["auth", "status"]) {
         return Some(Api::Gh);
     }
-    let token = ["GH_TOKEN", "GITHUB_TOKEN"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))?;
+    // GitHub tokens are letters, digits and `_`; anything else could change the curl config it goes into.
+    let token = ["GH_TOKEN", "GITHUB_TOKEN"].iter().find_map(|k| {
+        std::env::var(k).ok().filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    })?;
     works("curl", &["--version"]).then_some(Api::Curl(token))
 }
 

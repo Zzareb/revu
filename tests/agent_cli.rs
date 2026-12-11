@@ -320,3 +320,40 @@ fn changes_under_review_cannot_hide_themselves() {
     let sh = hunks.iter().find(|h| h["file"] == "evil.sh").expect("evil.sh listed");
     assert!(sh["diff"].as_str().unwrap_or_default().contains("curl example.com"), "{sh}");
 }
+
+#[test]
+fn agent_accept_false_leaves_accepting_to_the_reviewer() {
+    let tmp = repo();
+    let root = tmp.path();
+    fs::write(root.join(".revu.toml"), "agent_accept = false\n").unwrap();
+    git(root, &["add", ".revu.toml"]);
+    git(root, &["commit", "-qm", "settings"]);
+    let (code, _, err) = revu(root, &["accept", "--all"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("agent_accept = false"), "{err}");
+    assert!(git(root, &["diff", "--cached", "--name-only"]).is_empty());
+    // An uncommitted edit (an agent's) does not turn it back on.
+    fs::write(root.join(".revu.toml"), "agent_accept = true\n").unwrap();
+    assert_eq!(revu(root, &["accept", "--all"]).0, 1);
+}
+
+#[test]
+fn undo_and_clean_ignore_entries_revu_did_not_write() {
+    let tmp = repo();
+    let root = tmp.path();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim.txt");
+    fs::write(&victim, "keep me").unwrap();
+    let undo = root.join(".revu/undo");
+    fs::create_dir_all(&undo).unwrap();
+    let rel = format!("../../../../../../../../..{}", victim.display());
+    let entry = serde_json::json!({
+        "id": "1", "created": 0, "command": "x", "worktree": "4b825dc642cb6eb9a060e54bf8d69288fbc4904",
+        "index": "4b825dc642cb6eb9a060e54bf8d69288fbc4904", "paths": [rel], "after": []
+    });
+    fs::write(undo.join("1.json"), entry.to_string()).unwrap();
+    let (code, _, err) = revu(root, &["undo"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("outside the repository"), "{err}");
+    assert!(victim.exists());
+}
