@@ -64,6 +64,9 @@ pub struct App {
     pub caret: usize,
     pub message: Option<String>,
     pub hl: Highlighter,
+    /// Interface colors from `[colors]` in the config, over the theme's.
+    pub colors: crate::config::Colors,
+    pub icons: crate::config::Icons,
     /// Set when files changed on disk since the changes were loaded.
     pub stale: bool,
     /// The last search, for repeating it.
@@ -101,6 +104,8 @@ impl App {
             caret: 0,
             message: None,
             hl,
+            colors: Default::default(),
+            icons: Default::default(),
             open_review: None,
             stale: false,
             search: String::new(),

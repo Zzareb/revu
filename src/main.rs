@@ -50,6 +50,9 @@ BRANCH REVIEWS
 SETTINGS
   .revu.toml at the repo root (or ~/.config/revu/config.toml): theme, context,
   ignore (files never shown or changed) and accept (accepted in advance).
+  Look: your own .tmTheme files go in ~/.config/revu/themes/; [colors] overrides
+  interface colors (background = \"terminal\" keeps yours); icons = \"ascii\" for
+  fonts without ✓ ✗ ◐. The font is your terminal's.
 
 FOR AGENTS AND SCRIPTS
   The commands below let an agent list hunks by id, show them, accept or reject
@@ -144,8 +147,8 @@ struct TuiArgs {
     /// Review staged changes instead of the working tree (review-only)
     #[arg(long)]
     staged: bool,
-    /// Color theme, OneHalfDark by default (see --list-themes; press t to cycle)
-    #[arg(long, value_name = "NAME")]
+    /// Color theme, OneHalfDark by default: a name from --list-themes or a .tmTheme file (press t to cycle)
+    #[arg(long, value_name = "NAME|FILE")]
     theme: Option<String>,
     /// List available themes and exit
     #[arg(long)]
@@ -552,6 +555,8 @@ fn tui(
     }
     let branch = review.base.is_some();
     let mut app = App::new(root, review, can_apply, hl);
+    app.colors = config.colors;
+    app.icons = config.icons;
     if let Ok((Some(st), live @ (Live::Open | Live::Stale))) = state::live(&app.root) {
         let changed = match st.changed_files(&app.root) {
             Some(c) if !c.is_empty() => format!(", {} file(s) changed since", c.len()),
