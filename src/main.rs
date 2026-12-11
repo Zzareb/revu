@@ -4,11 +4,12 @@ use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPast
 use ratatui::crossterm::execute;
 use revu::app::{App, Exit};
 use revu::cli::{self, Selection};
+use revu::config::Config;
 use revu::diff::Base;
 use revu::highlight::Highlighter;
 use revu::review::{Decision, Review};
 use revu::state::{self, Live};
-use revu::{apply, diff, draft, ui};
+use revu::{apply, diff, draft, housekeeping, stamp, ui};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
@@ -99,8 +100,12 @@ struct Cli {
     cmd: Option<Cmd>,
     /// Lines of context around changes; fewer lines split edits into more, smaller hunks.
     /// Hunk ids depend on it, so use the same value for `list` and `accept`/`reject`.
-    #[arg(short = 'U', long = "unified", default_value_t = 3, global = true)]
-    context: u32,
+    /// Default 3, or `context` in .revu.toml.
+    #[arg(short = 'U', long = "unified", global = true, value_name = "N")]
+    context: Option<u32>,
+    /// Show files that .revu.toml ignores
+    #[arg(long, global = true)]
+    no_ignore: bool,
     /// Skip untracked files
     #[arg(long, global = true)]
     no_untracked: bool,
@@ -131,6 +136,10 @@ struct TuiArgs {
     /// Ignore and delete the saved draft of an unfinished review
     #[arg(long)]
     fresh: bool,
+    /// Reload by itself when files change on disk (e.g. the agent is still
+    /// working), keeping your decisions; without it, revu offers L to reload
+    #[arg(long)]
+    watch: bool,
     /// Extra arguments for `git diff`, after `--` (e.g. `revu -- HEAD~1`). Implies review-only.
     #[arg(last = true)]
     git_args: Vec<String>,
@@ -220,6 +229,95 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Answer one item of the review: what you changed for it, or why you did not
+    ///
+    /// Items are numbered in `revu feedback` (the overall note, each rejected
+    /// change, each comment). The person sees the answers next time they run
+    /// `revu`, and in `revu history` / `revu feedback --id`.
+    #[command(
+        after_long_help = "Examples:\n  revu reply 1 \"renamed to parse_header\"\n  revu reply 3 \"kept: the caller needs it, see main.rs:40\""
+    )]
+    Reply {
+        /// Item number, from `revu feedback`
+        item: usize,
+        /// The answer
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+        /// Answer an earlier review instead of the open one
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Undo the last accept, reject or write: put its files back as they were
+    ///
+    /// Restores the working tree and the index of every file revu changed. It
+    /// refuses when one of them was edited since, unless --force (the current
+    /// content is then copied to .revu/trash/ first). Run it again to undo the
+    /// change before.
+    #[command(after_long_help = "Examples:\n  revu undo\n  revu undo --list\n  revu undo --force")]
+    Undo {
+        /// List the changes that can be undone
+        #[arg(long)]
+        list: bool,
+        /// Undo even if files were edited since (their current content goes to .revu/trash/)
+        #[arg(long)]
+        force: bool,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Commit what is staged, with a message built from the last review
+    ///
+    /// The message says what was accepted and rejected, lists the rejected
+    /// changes and the reviewer's note. After a branch review, this commits the
+    /// staged reverts.
+    #[command(after_long_help = "Examples:\n  revu commit\n  revu commit --edit\n  revu commit --dry-run")]
+    Commit {
+        /// Open the message in your editor first
+        #[arg(long)]
+        edit: bool,
+        /// Print the message, commit nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Post the last review on its GitHub pull request
+    ///
+    /// The overall note becomes the review's body and every line comment an
+    /// inline comment (rejected hunks are flagged). Comments land on the lines
+    /// of the pull request's diff, so export a branch review of committed work:
+    /// `revu --base main`, write, commit, push, then `revu export`.
+    ///
+    /// The repository comes from the GitHub remote. revu posts with the `gh` CLI
+    /// when it is installed and signed in, else with curl and a token from
+    /// GH_TOKEN or GITHUB_TOKEN. With neither, it saves the request in
+    /// .revu/github-review.json and prints the command to post it.
+    #[command(after_long_help = "Examples:\n  revu export\n  revu export --pr 12\n  revu export --dry-run")]
+    Export {
+        /// Pull request number (default: the open one for the current branch)
+        #[arg(long, value_name = "N")]
+        pr: Option<u64>,
+        /// Print the request body, post nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete old backups, trash and undo data, and old reviews
+    ///
+    /// Keeps the newest reviews and the open one. Nothing in git history is
+    /// touched; only files under .revu/ and revu's own refs.
+    #[command(after_long_help = "Examples:\n  revu clean --dry-run\n  revu clean --keep 5 --days 7")]
+    Clean {
+        /// Reviews to keep (newest first)
+        #[arg(long, default_value_t = 20)]
+        keep: usize,
+        /// Keep backups, trash and undo data younger than this many days
+        #[arg(long, default_value_t = 30)]
+        days: u64,
+        /// List what would be deleted, delete nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// List every review written in this repo, and which files changed since each
     ///
     /// Each review keeps the modification time and MD5 of the files it covered,
@@ -254,6 +352,11 @@ impl Cmd {
             Cmd::Feedback { .. } => "feedback",
             Cmd::Status { .. } => "status",
             Cmd::History { .. } => "history",
+            Cmd::Reply { .. } => "reply",
+            Cmd::Undo { .. } => "undo",
+            Cmd::Commit { .. } => "commit",
+            Cmd::Export { .. } => "export",
+            Cmd::Clean { .. } => "clean",
             Cmd::Guide => "guide",
         }
     }
@@ -279,6 +382,7 @@ fn run() -> Result<i32> {
             (t.theme.is_some(), "--theme"),
             (t.list_themes, "--list-themes"),
             (t.fresh, "--fresh"),
+            (t.watch, "--watch"),
             (!t.git_args.is_empty(), "`-- <git args>`"),
         ];
         if let Some((_, flag)) = tui_only.iter().find(|(set, _)| *set) {
@@ -296,7 +400,7 @@ fn run() -> Result<i32> {
     let root = diff::repo_root()?;
     let conflicts = diff::unmerged(&root)?;
     if !conflicts.is_empty()
-        && !matches!(cli.cmd, Some(Cmd::Feedback { .. } | Cmd::Status { .. } | Cmd::History { .. }))
+        && !matches!(cli.cmd, Some(Cmd::Feedback { .. } | Cmd::Status { .. } | Cmd::History { .. } | Cmd::Reply { .. }))
     {
         bail!(
             "{} file(s) have unresolved merge conflicts: {}. Resolve them (or `git merge --abort`) before reviewing.",
@@ -305,8 +409,18 @@ fn run() -> Result<i32> {
         );
     }
     let base = if cli.since_review
-        && cli.cmd.as_ref().is_none_or(|c| !matches!(c, Cmd::Feedback { .. } | Cmd::History { .. }))
-    {
+        && cli.cmd.as_ref().is_none_or(|c| {
+            !matches!(
+                c,
+                Cmd::Feedback { .. }
+                    | Cmd::History { .. }
+                    | Cmd::Reply { .. }
+                    | Cmd::Undo { .. }
+                    | Cmd::Commit { .. }
+                    | Cmd::Export { .. }
+                    | Cmd::Clean { .. }
+            )
+        }) {
         let Some(st) = state::load(&root)? else {
             bail!("--since-review: no review has been written yet. Run `revu` and press w first.");
         };
@@ -317,10 +431,19 @@ fn run() -> Result<i32> {
     let base_args = base.as_ref().map(Base::diff_args).unwrap_or_default();
     // The snapshots compared by --since-review already hold untracked files.
     let untracked = !cli.no_untracked && !cli.since_review;
-    let load = || diff::load(&root, &base_args, untracked, cli.context);
+    let config = Config::load(&root)?;
+    let context = cli.context.or(config.context).unwrap_or(3);
+    let keep = |files: Vec<diff::FileDiff>| -> Vec<diff::FileDiff> {
+        if cli.no_ignore {
+            files
+        } else {
+            files.into_iter().filter(|f| !config.ignored(&f.path)).collect()
+        }
+    };
+    let load = || diff::load(&root, &base_args, untracked, context).map(keep);
 
     match &cli.cmd {
-        None => tui(&cli, root, base),
+        None => tui(&cli, root, base, &config, context, &keep),
         Some(Cmd::List { json, diff }) => Ok(cli::list(&load()?, *json, *diff)),
         Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json)),
         Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json, base.clone()),
@@ -332,12 +455,35 @@ fn run() -> Result<i32> {
         }
         Some(Cmd::Feedback { json, .. }) => cli::feedback(&root, *json),
         Some(Cmd::History { json }) => cli::history(&root, *json),
+        Some(Cmd::Undo { list, force, json }) => cli::undo(&root, *list, *force, *json),
+        Some(Cmd::Commit { edit, dry_run }) => housekeeping::commit(&root, *edit, *dry_run),
+        Some(Cmd::Export { pr, dry_run }) => {
+            println!("{}", housekeeping::export_github(&root, *pr, *dry_run)?);
+            Ok(0)
+        }
+        Some(Cmd::Clean { keep, days, dry_run }) => {
+            let c = housekeeping::clean(&root, *keep, *days, *dry_run)?;
+            let verb = if *dry_run { "would delete" } else { "deleted" };
+            for p in &c.removed {
+                println!("  {}", p.strip_prefix(&root).unwrap_or(p).display());
+            }
+            println!("revu: {verb} {} item(s), {} KB.", c.removed.len(), c.bytes / 1024);
+            Ok(0)
+        }
+        Some(Cmd::Reply { item, text, id, json }) => cli::reply(&root, *item, &text.join(" "), id.as_deref(), *json),
         Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref(), &conflicts),
         Some(Cmd::Guide) => unreachable!(),
     }
 }
 
-fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
+fn tui(
+    cli: &Cli,
+    root: PathBuf,
+    base: Option<Base>,
+    config: &Config,
+    context: u32,
+    keep: &dyn Fn(Vec<diff::FileDiff>) -> Vec<diff::FileDiff>,
+) -> Result<i32> {
     let mut git_args = cli.tui.git_args.clone();
     if cli.tui.staged {
         git_args.insert(0, "--staged".into());
@@ -349,7 +495,11 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
     if let Some(b) = &base {
         git_args = b.diff_args();
     }
-    let files = diff::load(&root, &git_args, can_apply && !cli.no_untracked && !cli.since_review, cli.context)?;
+    let untracked = can_apply && !cli.no_untracked && !cli.since_review;
+    let load_files = |root: &std::path::Path| -> Result<Vec<diff::FileDiff>> {
+        Ok(keep(diff::load(root, &git_args, untracked, context)?))
+    };
+    let files = load_files(&root)?;
     if files.is_empty() {
         match &base {
             Some(b) => println!("revu: no changes on {} since {}.", b.branch, b.name),
@@ -360,18 +510,23 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
     if !std::io::stdout().is_terminal() {
         bail!("the reviewer needs an interactive terminal (agents: see `revu guide`)");
     }
-    let hl = Highlighter::new(cli.tui.theme.as_deref().unwrap_or("OneHalfDark"))?;
+    let hl = Highlighter::new(cli.tui.theme.as_deref().or(config.theme.as_deref()).unwrap_or("OneHalfDark"))?;
     let scope = format!(
         "base={} args={:?} U={} untracked={}",
         base.as_ref().map_or("-", |b| b.name.as_str()),
         cli.tui.git_args,
-        cli.context,
+        context,
         !cli.no_untracked
     ) + if cli.tui.staged { " staged" } else { "" };
-    let ids = cli::hunk_ids(&files);
+    let mut ids = cli::hunk_ids(&files);
     let mut review = Review::new(files);
     review.base = base;
     review.stamp(&root);
+    // --since-review compares two snapshots taken at start: reloading would need a new one.
+    let can_reload = !cli.since_review;
+    // Files .revu.toml accepts in advance (lock files, generated code).
+    let pre: Vec<usize> = (0..review.files.len()).filter(|&i| config.auto_accepted(&review.files[i].path)).collect();
+    pre.iter().for_each(|&i| review.decide_file(i, Decision::Accept));
     let mut restored = None;
     if cli.tui.fresh {
         draft::discard(&root);
@@ -387,31 +542,97 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
         };
         app.open_review = Some(format!("{} review from {}{changed}", live.as_str(), state::ago(st.created)));
     }
+    if let Ok(Some(st)) = state::load(&app.root) {
+        if !st.replies.is_empty() {
+            let items =
+                st.items.iter().enumerate().map(|(i, t)| (t.clone(), st.replies.get(&(i + 1)).cloned())).collect();
+            app.message = Some(format!(
+                "The agent replied to {} of {} item(s) of the last review: press i to read.",
+                st.replies.len(),
+                st.items.len()
+            ));
+            app.replies = Some((st.id.clone(), items));
+        }
+    }
     if let Some((r, saved)) = restored {
         let dropped = if r.dropped > 0 { format!(", {} no longer match the code", r.dropped) } else { String::new() };
+        let replies = app.message.take().map(|m| format!(" {m}")).unwrap_or_default();
         app.message = Some(format!(
-            "Resumed your draft from {}: {} decision(s), {} comment(s){dropped}. (revu --fresh starts over)",
+            "Resumed your draft from {}: {} decision(s), {} comment(s){dropped}. (revu --fresh starts over){replies}",
             state::ago(saved),
             r.decisions,
             r.comments
         ));
+    }
+    if !pre.is_empty() && app.message.is_none() {
+        app.message = Some(format!("{} file(s) accepted in advance by {} (u to undo).", pre.len(), revu::config::FILE));
     }
     let mut last_draft = draft::capture(&app.review, &ids, &scope);
 
     let mut terminal = ratatui::init();
     // Pasted text arrives as one event, so a pasted line break can't submit a comment.
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    let status = |root: &std::path::Path| diff::git_bytes(root, &["status", "--porcelain", "-z"]).unwrap_or_default();
+    let mut last_status = status(&app.root);
+    let mut last_check = std::time::Instant::now();
     let result = (|| -> Result<Exit> {
         loop {
             terminal.draw(|f| ui::render(f, &mut app))?;
-            match event::read()? {
-                Event::Key(k) if k.kind == KeyEventKind::Press => {
-                    if let Some(exit) = app.handle_key(k) {
-                        return Ok(exit);
+            let mut reload = false;
+            if event::poll(std::time::Duration::from_millis(500))? {
+                match event::read()? {
+                    Event::Key(k) if k.kind == KeyEventKind::Press => match app.handle_key(k) {
+                        Some(Exit::Reload) => reload = true,
+                        Some(exit) => return Ok(exit),
+                        None => {}
+                    },
+                    Event::Paste(text) => app.paste(&text),
+                    _ => {}
+                }
+            } else if can_reload && !app.stale && last_check.elapsed() >= std::time::Duration::from_secs(2) {
+                // Watch the files: a reviewed file edited, or files added or removed.
+                last_check = std::time::Instant::now();
+                let now = status(&app.root);
+                if now != last_status || !stamp::changed_paths(&app.root, &app.review.stamps).is_empty() {
+                    last_status = now;
+                    app.stale = true;
+                    if cli.tui.watch {
+                        reload = true;
+                    } else {
+                        app.message = Some("Files changed on disk. Press L to reload; your decisions are kept.".into());
                     }
                 }
-                Event::Paste(text) => app.paste(&text),
-                _ => {}
+            }
+            if reload {
+                if !can_reload {
+                    app.message =
+                        Some("--since-review compares snapshots taken at start: quit and run it again.".into());
+                } else {
+                    let files = load_files(&app.root)?;
+                    if files.is_empty() {
+                        app.message = Some("Nothing left to review on disk; press q to quit.".into());
+                    } else {
+                        let kept = draft::capture(&app.review, &ids, &scope);
+                        let new_ids = cli::hunk_ids(&files);
+                        let mut fresh = Review::new(files);
+                        fresh.base = app.review.base.clone();
+                        fresh.stamp(&app.root);
+                        fresh.note = app.review.note.clone();
+                        let r = kept.map(|d| draft::restore(&mut fresh, &new_ids, &d)).unwrap_or_default();
+                        ids = new_ids;
+                        app.replace_review(fresh);
+                        last_status = status(&app.root);
+                        let dropped = if r.dropped > 0 {
+                            format!(
+                                "; {} decision(s) or comment(s) were on code that changed and were dropped",
+                                r.dropped
+                            )
+                        } else {
+                            String::new()
+                        };
+                        app.message = Some(format!("Reloaded: {} file(s){dropped}.", app.review.files.len()));
+                    }
+                }
             }
             // Keep the review in progress on disk, so quitting or a crash does not lose it.
             let now = draft::capture(&app.review, &ids, &scope);
@@ -439,6 +660,7 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
             }
             Ok(0)
         }
+        Exit::Reload => unreachable!("handled in the loop"),
         Exit::Write => {
             let out = apply::write(&app.root, &app.review, can_apply)?;
             // Keep the decisions that could not be applied, so the next `revu` offers them again.
@@ -455,6 +677,9 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
             if let Some(b) = &out.backup {
                 println!("  original diff saved: {}", rel(b));
             }
+            if out.undo.is_some() {
+                println!("  changed your mind? revu undo");
+            }
             println!("  feedback: {}", rel(&out.feedback));
             for p in &out.unstaged {
                 eprintln!("  warning: {}", apply::unstaged_note(p));
@@ -464,6 +689,9 @@ fn tui(cli: &Cli, root: PathBuf, base: Option<Base>) -> Result<i32> {
             }
             if !out.failed.is_empty() {
                 eprintln!("  the decisions on those files are kept as a draft: run revu to review them again.");
+            }
+            if out.staged > 0 || (branch && out.reverted > 0) {
+                println!("  commit it with a message from this review: revu commit");
             }
             println!("\nNext: in Claude Code run /revu:feedback; with any other agent, ask it to run `revu feedback`.");
             Ok(if out.errors.is_empty() { 0 } else { 1 })

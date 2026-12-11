@@ -23,6 +23,8 @@ pub struct Outcome {
     /// Branch review: files reverted in the working tree whose revert could not
     /// also be staged (the index holds other edits to those lines).
     pub unstaged: Vec<String>,
+    /// Set when the change can be undone with `revu undo`.
+    pub undo: Option<String>,
 }
 
 /// Stage accepted hunks and revert rejected ones. The full original diff is
@@ -50,6 +52,7 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
         fs::write(&p, full)?;
         out.backup = Some(p);
     }
+    let snap = crate::undo::snapshot(root);
     // Files edited while the review was open (e.g. by the agent): the hunks the
     // person saw are not the file's content any more, so leave them alone.
     let moved = stamp::changed_paths(root, &review.stamps);
@@ -62,10 +65,20 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
             out.failed.push(f.path.clone());
             continue;
         }
-        if let Err(e) = apply_file(root, &dir, ts, f, &review.decisions[i], review.base.as_ref(), &mut out) {
+        if let Err(e) = apply_file(root, &dir, ts, review, i, &mut out) {
             out.errors.push(format!("{}: {e:#}", f.path));
             out.failed.push(f.path.clone());
         }
+    }
+    let touched: Vec<String> = review
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| review.decisions[*i].iter().any(|d| *d != Decision::Pending) && !out.failed.contains(&f.path))
+        .map(|(_, f)| f.path.clone())
+        .collect();
+    if let (Some(snap), false) = (snap, touched.is_empty()) {
+        out.undo = crate::undo::record(root, &ts.to_string(), snap, touched).ok().map(|e| e.id);
     }
     Ok(out)
 }
@@ -74,15 +87,70 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
 /// the feedback as the new open review.
 pub fn write(root: &Path, review: &Review, apply_changes: bool) -> Result<Outcome> {
     let mut out = if apply_changes { apply(root, review)? } else { Outcome::default() };
-    let mut md = feedback::render(review, apply_changes);
+    let (mut md, items) = feedback::render_items(review, apply_changes);
     if !out.failed.is_empty() {
         md.push_str(&feedback::not_applied(&out.failed));
     }
     let base = review.base.as_ref().map(|b| b.name.as_str());
     let stamps = stamp::take_all(root, review.files.iter().map(|f| f.path.as_str()));
-    out.review = Some(state::record(root, &md, apply_changes, review.counts(), base, stamps)?);
+    let details = state::Details { items, note: review.note.trim().to_string(), comments: line_comments(review) };
+    out.review = Some(state::record(root, &md, apply_changes, review.counts(), base, stamps, details)?);
     out.feedback = state::feedback_path(root);
     Ok(out)
+}
+
+/// Every comment as a comment on lines, plus a note on each rejected hunk
+/// nobody commented on, for code hosts (`revu export`).
+pub fn line_comments(review: &Review) -> Vec<state::LineComment> {
+    use crate::diff::LineKind;
+    let mut out = Vec::new();
+    let at = |l: &crate::diff::DiffLine| match (l.kind, l.new_no, l.old_no) {
+        (LineKind::Del, _, Some(o)) => Some(("LEFT", o)),
+        (_, Some(n), _) => Some(("RIGHT", n)),
+        _ => None,
+    };
+    for (fi, f) in review.files.iter().enumerate() {
+        for (hi, h) in f.hunks.iter().enumerate() {
+            if h.synthetic {
+                continue;
+            }
+            let first_change = h.lines.iter().find(|l| matches!(l.kind, LineKind::Add | LineKind::Del)).and_then(at);
+            let mut commented = false;
+            for (&(_, _, li), body) in review.comments.range((fi, hi, None)..=(fi, hi, Some(usize::MAX))) {
+                let target = match li {
+                    Some(l) => at(&h.lines[l]),
+                    None => first_change,
+                };
+                let Some((side, line)) = target else { continue };
+                let start_line = review
+                    .ranges
+                    .get(&(fi, hi, li))
+                    .and_then(|s| at(&h.lines[*s]))
+                    .filter(|(s, n)| *s == side && *n < line)
+                    .map(|(_, n)| n);
+                let rejected = matches!(review.decisions[fi][hi], Decision::Reject);
+                let body = if rejected { format!("**Rejected.** {body}") } else { body.clone() };
+                out.push(state::LineComment { path: f.path.clone(), side: side.into(), line, start_line, body });
+                commented = true;
+            }
+            let rejected = review.decisions[fi][hi] == Decision::Reject
+                || (review.decisions[fi][hi] == Decision::Mixed
+                    && review.line_decisions(fi, hi).contains(&Decision::Reject));
+            if rejected && !commented {
+                if let Some((side, line)) = first_change {
+                    let body = "**Rejected** (no reason given).".to_string();
+                    out.push(state::LineComment {
+                        path: f.path.clone(),
+                        side: side.into(),
+                        line,
+                        start_line: None,
+                        body,
+                    });
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Run `git apply` with `flags` on part of `f`. Patches without context lines
@@ -157,7 +225,7 @@ fn revert_to_base(
     dir: &Path,
     ts: u128,
     f: &FileDiff,
-    rejected: &[usize],
+    rejected: &[(usize, Vec<bool>)],
     b: &Base,
     out: &mut Outcome,
 ) -> Result<()> {
@@ -194,7 +262,7 @@ fn revert_to_base(
             out.reverted += 1;
         }
         FileKind::Modified | FileKind::Added | FileKind::Deleted => {
-            let patch = f.patch(rejected);
+            let patch = f.partial_patch(rejected, true);
             git_apply(root, f, &["-R"], &patch)?;
             // Stage the revert too. This only fails when the index holds a different
             // version of these lines (e.g. uncommitted edits on top of a committed
@@ -208,21 +276,33 @@ fn revert_to_base(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_file(
-    root: &Path,
-    dir: &Path,
-    ts: u128,
-    f: &FileDiff,
-    ds: &[Decision],
-    base: Option<&Base>,
-    out: &mut Outcome,
-) -> Result<()> {
-    let accepted: Vec<usize> = (0..ds.len()).filter(|&i| ds[i] == Decision::Accept).collect();
-    let rejected: Vec<usize> = (0..ds.len()).filter(|&i| ds[i] == Decision::Reject).collect();
+/// For each hunk with lines decided `d` (the whole hunk, or some of its lines),
+/// which of its lines are.
+fn picks(review: &Review, fi: usize, d: Decision) -> Vec<(usize, Vec<bool>)> {
+    (0..review.files[fi].hunks.len())
+        .filter_map(|h| {
+            let sel: Vec<bool> = review.line_decisions(fi, h).iter().map(|x| *x == d).collect();
+            let whole = review.decisions[fi][h] == d;
+            (whole || (review.decisions[fi][h] == Decision::Mixed && sel.contains(&true))).then(|| {
+                if whole {
+                    (h, vec![true; sel.len()])
+                } else {
+                    (h, sel)
+                }
+            })
+        })
+        .collect()
+}
+
+fn apply_file(root: &Path, dir: &Path, ts: u128, review: &Review, fi: usize, out: &mut Outcome) -> Result<()> {
+    let f = &review.files[fi];
+    let accept_picks = picks(review, fi, Decision::Accept);
+    let reject_picks = picks(review, fi, Decision::Reject);
+    let accepted: Vec<usize> = accept_picks.iter().map(|(h, _)| *h).collect();
+    let rejected: Vec<usize> = reject_picks.iter().map(|(h, _)| *h).collect();
     let path = f.path.as_str();
-    if let Some(b) = base {
-        return if rejected.is_empty() { Ok(()) } else { revert_to_base(root, dir, ts, f, &rejected, b, out) };
+    if let Some(b) = review.base.as_ref() {
+        return if rejected.is_empty() { Ok(()) } else { revert_to_base(root, dir, ts, f, &reject_picks, b, out) };
     }
 
     match f.kind {
@@ -249,19 +329,21 @@ fn apply_file(
         FileKind::Modified | FileKind::Added | FileKind::Deleted => {
             // Check the revert before staging anything, so a file whose rejected
             // hunks cannot be reverted is left exactly as it was.
+            let stage = f.partial_patch(&accept_picks, false);
+            let revert = f.partial_patch(&reject_picks, true);
             if !rejected.is_empty() {
-                git_apply(root, f, &["-R", "--check"], &f.patch(&rejected))?;
+                git_apply(root, f, &["-R", "--check"], &revert)?;
             }
             // Stage first: it only touches the index, so the working tree still
             // matches the diff when the rejected hunks are reversed.
             if !accepted.is_empty() {
-                git_apply(root, f, &["--cached"], &f.patch(&accepted))?;
+                git_apply(root, f, &["--cached"], &stage)?;
                 out.staged += accepted.len();
             }
             if !rejected.is_empty() {
-                if let Err(e) = git_apply(root, f, &["-R"], &f.patch(&rejected)) {
+                if let Err(e) = git_apply(root, f, &["-R"], &revert) {
                     // Undo the staging so the file is reported as untouched truthfully.
-                    if !accepted.is_empty() && git_apply(root, f, &["-R", "--cached"], &f.patch(&accepted)).is_ok() {
+                    if !accepted.is_empty() && git_apply(root, f, &["-R", "--cached"], &stage).is_ok() {
                         out.staged -= accepted.len();
                     }
                     return Err(e);

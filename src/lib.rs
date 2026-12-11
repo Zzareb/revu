@@ -1,11 +1,14 @@
 pub mod app;
 pub mod apply;
 pub mod cli;
+pub mod config;
 pub mod diff;
 pub mod draft;
 pub mod feedback;
 pub mod highlight;
+pub mod housekeeping;
 pub mod review;
 pub mod stamp;
 pub mod state;
 pub mod ui;
+pub mod undo;

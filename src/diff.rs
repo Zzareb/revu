@@ -110,6 +110,95 @@ impl FileDiff {
     }
 }
 
+impl FileDiff {
+    /// A patch of some lines of some hunks. `picks` holds, per hunk, which of
+    /// its lines are selected (one flag per line). Unselected changes are left
+    /// out so that the patch applies to the right side:
+    /// - to stage (`revert == false`, applied to the index, the old side):
+    ///   unselected additions are dropped and unselected removals become context;
+    /// - to revert (`revert == true`, applied with `-R` to the working tree, the
+    ///   new side): unselected additions become context and unselected removals
+    ///   are dropped.
+    ///
+    /// Hunks with every change selected are copied byte for byte; hunks with
+    /// none are left out.
+    pub fn partial_patch(&self, picks: &[(usize, Vec<bool>)], revert: bool) -> Vec<u8> {
+        let mut out = self.header_bytes.clone();
+        for (hi, sel) in picks {
+            let h = &self.hunks[*hi];
+            let changes = |want: bool| {
+                h.lines.iter().zip(sel).any(|(l, s)| matches!(l.kind, LineKind::Add | LineKind::Del) && *s == want)
+            };
+            if h.synthetic || !changes(true) {
+                continue;
+            }
+            if !changes(false) {
+                out.extend_from_slice(&h.bytes);
+                continue;
+            }
+            let body: Vec<&[u8]> = h.bytes.split_inclusive(|b| *b == b'\n').skip(1).collect();
+            let mut lines: Vec<Vec<u8>> = Vec::new();
+            let (mut old_len, mut new_len) = (0u32, 0u32);
+            let mut kept_prev = true;
+            for (i, l) in h.lines.iter().enumerate() {
+                let raw = body.get(i).copied().unwrap_or(b"\n");
+                let picked = sel.get(i).copied().unwrap_or(false);
+                let as_context = || {
+                    let mut v = raw.to_vec();
+                    v[0] = b' ';
+                    v
+                };
+                let emitted = match (l.kind, picked, revert) {
+                    (LineKind::Context, _, _) => Some((raw.to_vec(), 1, 1)),
+                    (LineKind::Add, true, _) => Some((raw.to_vec(), 0, 1)),
+                    (LineKind::Del, true, _) => Some((raw.to_vec(), 1, 0)),
+                    (LineKind::Add, false, true) | (LineKind::Del, false, false) => Some((as_context(), 1, 1)),
+                    (LineKind::Add, false, false) | (LineKind::Del, false, true) => None,
+                    (LineKind::NoNewline, _, _) => {
+                        if kept_prev {
+                            lines.push(raw.to_vec());
+                        }
+                        continue;
+                    }
+                };
+                kept_prev = emitted.is_some();
+                if let Some((bytes, o, n)) = emitted {
+                    lines.push(bytes);
+                    old_len += o;
+                    new_len += n;
+                }
+            }
+            // Only the side git applies to matters: the old one to stage, the
+            // new one (with -R) to revert. Both keep their original start.
+            out.extend_from_slice(format!("@@ -{},{old_len} +{},{new_len} @@\n", h.old_start, h.new_start).as_bytes());
+            lines.iter().for_each(|l| out.extend_from_slice(l));
+        }
+        out
+    }
+}
+
+/// For the side-by-side view: the line drawn next to line `l` of the hunk.
+/// In a run of removed lines followed by added ones, the i-th removed line
+/// pairs with the i-th added line.
+pub fn split_partner(h: &Hunk, l: usize) -> Option<usize> {
+    let kind = |i: usize| h.lines.get(i).map(|x| x.kind);
+    match kind(l)? {
+        LineKind::Del => {
+            let start = (0..=l).rev().take_while(|&i| kind(i) == Some(LineKind::Del)).last()?;
+            let end = (l..h.lines.len()).take_while(|&i| kind(i) == Some(LineKind::Del)).last()? + 1;
+            let p = end + (l - start);
+            let adds = (end..h.lines.len()).take_while(|&i| kind(i) == Some(LineKind::Add)).count();
+            (l - start < adds).then_some(p)
+        }
+        LineKind::Add => {
+            let start = (0..=l).rev().take_while(|&i| kind(i) == Some(LineKind::Add)).last()?;
+            let dels = (0..start).rev().take_while(|&i| kind(i) == Some(LineKind::Del)).count();
+            (l - start < dels).then(|| start - dels + (l - start))
+        }
+        _ => None,
+    }
+}
+
 fn parse_range(s: &str) -> (u32, u32) {
     let mut it = s.splitn(2, ',');
     let start = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);

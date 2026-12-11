@@ -26,7 +26,31 @@ pub struct DraftComment {
     pub hunk: String,
     /// Line within the hunk; `None` for a comment on the whole hunk.
     pub line: Option<usize>,
+    /// First line of a comment on several lines (`line` is the last).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<usize>,
     pub text: String,
+}
+
+/// One character per line: `a` accepted, `r` rejected, `.` pending.
+fn encode_lines(ds: &[Decision]) -> String {
+    ds.iter()
+        .map(|d| match d {
+            Decision::Accept => 'a',
+            Decision::Reject => 'r',
+            _ => '.',
+        })
+        .collect()
+}
+
+fn decode_lines(s: &str) -> Vec<Decision> {
+    s.chars()
+        .map(|c| match c {
+            'a' => Decision::Accept,
+            'r' => Decision::Reject,
+            _ => Decision::Pending,
+        })
+        .collect()
 }
 
 pub fn path(root: &Path) -> PathBuf {
@@ -41,7 +65,8 @@ pub fn capture(review: &Review, ids: &[Vec<String>], scope: &str) -> Option<Draf
     let mut d = Draft { scope: scope.to_string(), note: review.note.clone(), ..Default::default() };
     add_decisions(&mut d, review, ids, |_| true);
     for (&(f, h, line), text) in &review.comments {
-        d.comments.push(DraftComment { hunk: ids[f][h].clone(), line, text: text.clone() });
+        let start = review.ranges.get(&(f, h, line)).copied();
+        d.comments.push(DraftComment { hunk: ids[f][h].clone(), line, start, text: text.clone() });
     }
     Some(d)
 }
@@ -59,11 +84,12 @@ fn add_decisions(d: &mut Draft, review: &Review, ids: &[Vec<String>], keep: impl
     for (f, ds) in review.decisions.iter().enumerate().filter(|(f, _)| keep(*f)) {
         for (h, x) in ds.iter().enumerate() {
             let v = match x {
-                Decision::Accept => "accept",
-                Decision::Reject => "reject",
+                Decision::Accept => "accept".to_string(),
+                Decision::Reject => "reject".to_string(),
+                Decision::Mixed => format!("lines:{}", encode_lines(&review.line_decisions(f, h))),
                 Decision::Pending => continue,
             };
-            d.decisions.insert(ids[f][h].clone(), v.to_string());
+            d.decisions.insert(ids[f][h].clone(), v);
         }
     }
 }
@@ -114,14 +140,25 @@ pub fn restore(review: &mut Review, ids: &[Vec<String>], d: &Draft) -> Restored 
             r.dropped += 1;
             continue;
         };
-        let dec = if v == "reject" { Decision::Reject } else { Decision::Accept };
-        review.decisions[f][h] = dec;
+        if let Some(lines) = v.strip_prefix("lines:") {
+            let ds = decode_lines(lines);
+            if ds.len() != review.files[f].hunks[h].lines.len() {
+                r.dropped += 1;
+                continue;
+            }
+            review.set_lines(f, h, ds);
+        } else {
+            review.decisions[f][h] = if v == "reject" { Decision::Reject } else { Decision::Accept };
+        }
         r.decisions += 1;
     }
     for c in &d.comments {
         match at.get(c.hunk.as_str()) {
             Some(&(f, h)) if c.line.is_none_or(|l| l < review.files[f].hunks[h].lines.len()) => {
                 review.comments.insert((f, h, c.line), c.text.clone());
+                if let Some(start) = c.start.filter(|s| c.line.is_some_and(|l| *s < l)) {
+                    review.ranges.insert((f, h, c.line), start);
+                }
                 r.comments += 1;
             }
             _ => r.dropped += 1,

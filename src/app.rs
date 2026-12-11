@@ -22,6 +22,12 @@ pub enum Mode {
     Help,
     ConfirmWrite,
     ConfirmQuit,
+    /// The agent's answers to the last review.
+    Replies,
+    /// Typing a search (`/` in the diff).
+    Search,
+    /// Typing a file filter (`/` in the file list).
+    Filter,
 }
 
 /// Which pane receives movement keys.
@@ -31,10 +37,15 @@ pub enum Focus {
     Files,
 }
 
+/// An item of the last review and the agent's answer to it, if any.
+pub type Reply = (String, Option<String>);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
     Quit,
     Write,
+    /// Load the changes again (files changed on disk); the loop goes on.
+    Reload,
 }
 
 pub struct App {
@@ -53,8 +64,24 @@ pub struct App {
     pub caret: usize,
     pub message: Option<String>,
     pub hl: Highlighter,
+    /// Set when files changed on disk since the changes were loaded.
+    pub stale: bool,
+    /// The last search, for repeating it.
+    pub search: String,
+    /// Only files whose path contains this (case-insensitive) are listed.
+    pub filter: String,
+    /// Hide files whose every hunk is decided.
+    pub hide_decided: bool,
+    /// Old and new side by side.
+    pub split: bool,
     /// Set when an earlier review is still open; writing replaces it (it stays in history).
     pub open_review: Option<String>,
+    /// Start of a line selection (`v`): file, hunk, line.
+    pub anchor: Option<(usize, usize, usize)>,
+    /// First line of the comment being typed, when it covers a selection.
+    pending_range: Option<usize>,
+    /// The agent's answers to the last review: its id, then each item and its answer.
+    pub replies: Option<(String, Vec<Reply>)>,
     cache: HashMap<usize, Rc<Vec<Vec<Spans>>>>,
 }
 
@@ -75,8 +102,51 @@ impl App {
             message: None,
             hl,
             open_review: None,
+            stale: false,
+            search: String::new(),
+            filter: String::new(),
+            hide_decided: false,
+            split: false,
+            anchor: None,
+            pending_range: None,
+            replies: None,
             cache: HashMap::new(),
         }
+    }
+
+    /// Swap in a freshly loaded review, staying on the same file when it is still there.
+    pub fn replace_review(&mut self, review: Review) {
+        let path = self.review.files.get(self.file).map(|f| f.path.clone());
+        self.review = review;
+        self.cache.clear();
+        self.anchor = None;
+        self.stale = false;
+        let file = path.and_then(|p| self.review.files.iter().position(|f| f.path == p));
+        if file != Some(self.file) {
+            self.goto_file(file.unwrap_or(0));
+        }
+        let n = self.rows(self.file).len();
+        self.cursor = self.cursor.min(n.saturating_sub(1));
+    }
+
+    /// Files shown in the list and visited by J/K: those matching the filter,
+    /// minus decided ones when they are hidden. The current file always shows.
+    pub fn visible_files(&self) -> Vec<usize> {
+        let needle = self.filter.to_lowercase();
+        (0..self.review.files.len())
+            .filter(|&i| {
+                i == self.file
+                    || ((needle.is_empty() || self.review.files[i].path.to_lowercase().contains(&needle))
+                        && (!self.hide_decided || self.review.counts_for(i).2 > 0))
+            })
+            .collect()
+    }
+
+    /// In the side-by-side view, an added line paired with the removed line
+    /// before it is drawn on that line's row, so its own row is skipped.
+    pub fn hidden_in_split(&self, file: usize, row: Row) -> bool {
+        let Row::Line(h, l) = row else { return false };
+        crate::diff::split_partner(&self.review.files[file].hunks[h], l).is_some_and(|p| p < l)
     }
 
     pub fn rows(&self, file: usize) -> Vec<Row> {
@@ -106,6 +176,22 @@ impl App {
         }
     }
 
+    /// The selected lines (file, hunk, first, last), from the anchor to the
+    /// cursor, kept within the anchor's hunk.
+    pub fn selection(&self) -> Option<(usize, usize, usize, usize)> {
+        let (f, h, a) = self.anchor?;
+        if f != self.file {
+            return None;
+        }
+        let last = self.review.files[f].hunks[h].lines.len().saturating_sub(1);
+        let c = match self.current_row() {
+            Row::Line(ch, l) if ch == h => l,
+            Row::Line(ch, _) | Row::Header(ch) if ch > h => last,
+            _ => 0,
+        };
+        Some((f, h, a.min(c), a.max(c)))
+    }
+
     fn header_row(&self, file: usize, hunk: usize) -> usize {
         self.review.files[file].hunks[..hunk].iter().map(|h| h.lines.len() + 1).sum()
     }
@@ -122,9 +208,15 @@ impl App {
     pub fn comment_target_label(&self, key: CommentKey) -> String {
         let (f, h, l) = key;
         let file = &self.review.files[f];
-        match l {
-            Some(l) => format!("{} {}", file.path, line_label(&file.hunks[h].lines[l])),
-            None => format!("{} hunk {}", file.path, h + 1),
+        match (l, self.pending_range) {
+            (Some(l), Some(start)) => format!(
+                "{} {} to {}",
+                file.path,
+                line_label(&file.hunks[h].lines[start]),
+                line_label(&file.hunks[h].lines[l])
+            ),
+            (Some(l), None) => format!("{} {}", file.path, line_label(&file.hunks[h].lines[l])),
+            (None, _) => format!("{} hunk {}", file.path, h + 1),
         }
     }
 
@@ -148,8 +240,55 @@ impl App {
     }
 
     fn set_cursor(&mut self, c: isize) {
-        let len = self.rows(self.file).len() as isize;
-        self.cursor = c.clamp(0, len - 1) as usize;
+        let rows = self.rows(self.file);
+        let len = rows.len() as isize;
+        let mut c = c.clamp(0, len - 1);
+        if self.split {
+            // Skip rows drawn on another row, in the direction of travel.
+            let step = if c >= self.cursor as isize { 1 } else { -1 };
+            while self.hidden_in_split(self.file, rows[c as usize]) {
+                let next = c + step;
+                if !(0..len).contains(&next) {
+                    break;
+                }
+                c = next;
+            }
+            while self.hidden_in_split(self.file, rows[c as usize]) && c > 0 {
+                c -= 1;
+            }
+        }
+        self.cursor = c as usize;
+    }
+
+    /// Jump to the next line (after the cursor, across files, wrapping) whose
+    /// text contains `needle`, case-insensitive.
+    fn find(&mut self, needle: &str) {
+        let needle = needle.to_lowercase();
+        if needle.is_empty() {
+            return;
+        }
+        let n = self.review.files.len();
+        for step in 0..=n {
+            let f = (self.file + step) % n;
+            let rows = self.rows(f);
+            let start = if step == 0 { self.cursor + 1 } else { 0 };
+            let hit = rows.iter().enumerate().skip(start).find(|(_, r)| match r {
+                Row::Line(h, l) => self.review.files[f].hunks[*h].lines[*l].text.to_lowercase().contains(&needle),
+                Row::Header(_) => false,
+            });
+            if let Some((i, _)) = hit {
+                if f != self.file {
+                    self.goto_file(f);
+                }
+                self.set_cursor(i as isize);
+                self.message = Some(format!("/{needle}  (/ then Enter for the next one)"));
+                return;
+            }
+            if step == n {
+                break;
+            }
+        }
+        self.message = Some(format!("No line contains {needle:?}."));
     }
 
     fn goto_file(&mut self, file: usize) {
@@ -186,12 +325,30 @@ impl App {
     }
 
     fn step_file(&mut self, forward: bool) {
-        let n = self.review.files.len();
-        let f = if forward { (self.file + 1) % n } else { (self.file + n - 1) % n };
+        let vis = self.visible_files();
+        let pos = vis.iter().position(|&f| f == self.file).unwrap_or(0);
+        let n = vis.len();
+        let f = if forward { vis[(pos + 1) % n] } else { vis[(pos + n - 1) % n] };
         self.goto_file(f);
     }
 
     fn decide(&mut self, d: Decision) {
+        if let Some((f, h, from, to)) = self.selection() {
+            self.anchor = None;
+            if !self.review.splittable(f) {
+                self.message = Some("This change can only be decided as a whole file.".into());
+                return;
+            }
+            self.review.decide_lines(f, h, from, to, d);
+            let what = match d {
+                Decision::Accept => "accepted",
+                Decision::Reject => "rejected",
+                _ => "reset",
+            };
+            self.message =
+                Some(format!("Lines {}–{} {what}; the rest of the hunk keeps its decision.", from + 1, to + 1));
+            return;
+        }
         let h = self.current_hunk();
         self.review.decide(self.file, h, d);
         self.advance(h);
@@ -213,11 +370,18 @@ impl App {
             Mode::Normal => return self.normal_key(key, ctrl),
             Mode::Comment(k) => {
                 if let Some(text) = self.edit_input(key, ctrl) {
+                    self.review.ranges.remove(&k);
                     if text.trim().is_empty() {
                         self.review.comments.remove(&k);
                     } else {
                         self.review.comments.insert(k, text.trim().to_string());
+                        if let Some(start) = self.pending_range {
+                            self.review.ranges.insert(k, start);
+                        }
                     }
+                    self.pending_range = None;
+                } else if self.mode == Mode::Normal {
+                    self.pending_range = None;
                 }
             }
             Mode::Note => {
@@ -225,7 +389,28 @@ impl App {
                     self.review.note = text.trim().to_string();
                 }
             }
-            Mode::Help => self.mode = Mode::Normal,
+            Mode::Help | Mode::Replies => self.mode = Mode::Normal,
+            Mode::Search => {
+                if let Some(text) = self.edit_input(key, ctrl) {
+                    let t = if text.trim().is_empty() { self.search.clone() } else { text.trim().to_string() };
+                    self.search = t.clone();
+                    self.find(&t);
+                }
+            }
+            Mode::Filter => {
+                if let Some(text) = self.edit_input(key, ctrl) {
+                    self.filter = text.trim().to_string();
+                    let here = self.review.files[self.file].path.to_lowercase().contains(&self.filter.to_lowercase());
+                    if !here {
+                        match self.visible_files().into_iter().find(|&f| f != self.file) {
+                            Some(f) => self.goto_file(f),
+                            None => self.message = Some(format!("No file matches {:?}.", self.filter)),
+                        }
+                    }
+                } else if self.mode == Mode::Normal {
+                    self.filter.clear();
+                }
+            }
             Mode::ConfirmWrite => {
                 self.mode = Mode::Normal;
                 if matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter) {
@@ -259,7 +444,7 @@ impl App {
 
     /// Insert pasted text at the caret. Comments are one line, so line breaks become spaces.
     pub fn paste(&mut self, text: &str) {
-        if !matches!(self.mode, Mode::Comment(_) | Mode::Note) {
+        if !matches!(self.mode, Mode::Comment(_) | Mode::Note | Mode::Search | Mode::Filter) {
             return;
         }
         let clean: String = text.replace("\r\n", " ").replace(['\n', '\r', '\t'], " ");
@@ -336,22 +521,31 @@ impl App {
 
     /// Keys while the file list has focus: browse files, decide whole files.
     fn files_key(&mut self, key: KeyEvent) -> Option<Exit> {
-        let n = self.review.files.len();
+        let vis = self.visible_files();
+        let pos = vis.iter().position(|&f| f == self.file).unwrap_or(0);
+        let next = vis[(pos + 1).min(vis.len() - 1)];
         match key.code {
-            KeyCode::Char('j') | KeyCode::Down | KeyCode::Char('J') => self.goto_file((self.file + 1).min(n - 1)),
-            KeyCode::Char('k') | KeyCode::Up | KeyCode::Char('K') => self.goto_file(self.file.saturating_sub(1)),
-            KeyCode::Char('g') | KeyCode::Home => self.goto_file(0),
-            KeyCode::Char('G') | KeyCode::End => self.goto_file(n - 1),
+            KeyCode::Char('j') | KeyCode::Down | KeyCode::Char('J') => self.goto_file(next),
+            KeyCode::Char('k') | KeyCode::Up | KeyCode::Char('K') => self.goto_file(vis[pos.saturating_sub(1)]),
+            KeyCode::Char('g') | KeyCode::Home => self.goto_file(vis[0]),
+            KeyCode::Char('G') | KeyCode::End => self.goto_file(vis[vis.len() - 1]),
+            KeyCode::Char('/') => self.start_input(self.filter.clone(), Mode::Filter),
+            KeyCode::Char('h') => {
+                self.hide_decided = !self.hide_decided;
+                self.message = Some(
+                    if self.hide_decided { "Decided files hidden (h shows them)." } else { "All files shown." }.into(),
+                );
+            }
             KeyCode::Enter | KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc | KeyCode::Char('l') | KeyCode::Right => {
                 self.focus = Focus::Diff
             }
             KeyCode::Char('a') | KeyCode::Char('A') => {
                 self.review.decide_file(self.file, Decision::Accept);
-                self.goto_file((self.file + 1).min(n - 1));
+                self.goto_file(next);
             }
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 self.review.decide_file(self.file, Decision::Reject);
-                self.goto_file((self.file + 1).min(n - 1));
+                self.goto_file(next);
             }
             KeyCode::Char('u') => self.review.decide_file(self.file, Decision::Pending),
             KeyCode::Char('q') => return self.quit_or_confirm(),
@@ -393,7 +587,27 @@ impl App {
             KeyCode::Char('u') if ctrl => self.set_cursor(c - half),
             KeyCode::PageDown => self.set_cursor(c + half * 2),
             KeyCode::PageUp => self.set_cursor(c - half * 2),
+            KeyCode::Esc if self.anchor.is_some() => self.anchor = None,
             KeyCode::Char('q') | KeyCode::Esc => return self.quit_or_confirm(),
+            KeyCode::Char('v') => {
+                self.anchor = match (self.anchor, self.current_row()) {
+                    (None, Row::Line(h, l)) => {
+                        self.message = Some(
+                            "Selecting lines: move, then a/r/u to decide them or c to comment. Esc cancels.".into(),
+                        );
+                        Some((self.file, h, l))
+                    }
+                    (None, Row::Header(_)) => {
+                        self.message = Some("Move to a line to start a selection.".into());
+                        None
+                    }
+                    (Some(_), _) => None,
+                };
+            }
+            KeyCode::Char('i') => match &self.replies {
+                Some(_) => self.mode = Mode::Replies,
+                None => self.message = Some("The agent has not replied to the last review.".into()),
+            },
             KeyCode::Char('j') | KeyCode::Down => self.set_cursor(c + 1),
             KeyCode::Char('k') | KeyCode::Up => self.set_cursor(c - 1),
             KeyCode::Char('g') | KeyCode::Home => self.set_cursor(0),
@@ -405,6 +619,7 @@ impl App {
             KeyCode::Tab | KeyCode::BackTab => self.focus = Focus::Files,
             KeyCode::Char('a') => self.decide(Decision::Accept),
             KeyCode::Char('r') => self.decide(Decision::Reject),
+            KeyCode::Char('u') if self.anchor.is_some() => self.decide(Decision::Pending),
             KeyCode::Char('u') => {
                 let h = self.current_hunk();
                 self.review.decide(self.file, h, Decision::Pending);
@@ -416,11 +631,23 @@ impl App {
                 self.advance(last);
             }
             KeyCode::Char('c') => {
-                let k = self.row_key(self.current_row());
+                let k = match self.selection() {
+                    Some((f, h, from, to)) => {
+                        self.anchor = None;
+                        self.pending_range = (from < to).then_some(from);
+                        (f, h, Some(to))
+                    }
+                    None => {
+                        let k = self.row_key(self.current_row());
+                        self.pending_range = self.review.ranges.get(&k).copied();
+                        k
+                    }
+                };
                 self.start_input(self.review.comments.get(&k).cloned().unwrap_or_default(), Mode::Comment(k));
             }
             KeyCode::Char('x') => {
                 let k = self.row_key(self.current_row());
+                self.review.ranges.remove(&k);
                 if self.review.comments.remove(&k).is_some() {
                     self.message = Some("Comment deleted.".into());
                 }
@@ -431,6 +658,19 @@ impl App {
             KeyCode::Char('t') => self.cycle_theme(),
             KeyCode::Char('w') => self.mode = Mode::ConfirmWrite,
             KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('L') => return Some(Exit::Reload),
+            KeyCode::Char('/') => self.start_input(String::new(), Mode::Search),
+            KeyCode::Char('s') => {
+                self.split = !self.split;
+                self.set_cursor(self.cursor as isize);
+                self.message = Some(if self.split { "Side by side (s for unified)." } else { "Unified view." }.into());
+            }
+            KeyCode::Char('h') => {
+                self.hide_decided = !self.hide_decided;
+                self.message = Some(
+                    if self.hide_decided { "Decided files hidden (h shows them)." } else { "All files shown." }.into(),
+                );
+            }
             _ => {}
         }
         None
