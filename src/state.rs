@@ -34,6 +34,9 @@ pub struct ReviewState {
     pub accepted: usize,
     pub rejected: usize,
     pub pending: usize,
+    /// The base branch for branch reviews (`revu --base <name>`).
+    #[serde(default)]
+    pub base: Option<String>,
 }
 
 /// The state of the latest review as seen now.
@@ -165,7 +168,13 @@ pub fn live(root: &Path) -> Result<(Option<ReviewState>, Live)> {
 
 /// Store a newly written review: history entry, `feedback.md`, state.
 /// Call after the decisions were applied so the fingerprint matches what the agent sees.
-pub fn record(root: &Path, markdown: &str, applied: bool, counts: (usize, usize, usize)) -> Result<ReviewState> {
+pub fn record(
+    root: &Path,
+    markdown: &str,
+    applied: bool,
+    counts: (usize, usize, usize),
+    base: Option<&str>,
+) -> Result<ReviewState> {
     let d = ensure_dir(root)?;
     fs::create_dir_all(d.join("history"))?;
     let created = now();
@@ -188,6 +197,7 @@ pub fn record(root: &Path, markdown: &str, applied: bool, counts: (usize, usize,
         accepted: counts.0,
         rejected: counts.1,
         pending: counts.2,
+        base: base.map(str::to_string),
     };
     save(root, &st)?;
     Ok(st)

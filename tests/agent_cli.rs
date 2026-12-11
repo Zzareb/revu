@@ -176,3 +176,10 @@ fn guide_works_outside_a_repo() {
     assert_eq!(code, 1);
     assert!(err.contains("git repository"), "{err}");
 }
+
+#[test]
+fn plugin_skill_embeds_the_current_agent_guide() {
+    let skill = include_str!("../plugin/skills/revu/SKILL.md");
+    assert!(skill.starts_with("---\nname: revu\n"));
+    assert!(skill.ends_with(revu::cli::GUIDE), "plugin/skills/revu/SKILL.md is out of date with docs/agent-guide.md");
+}
