@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 ### Added
 - `revu undo`: puts back the files of the last accept, reject or write, in the working tree and the index. Refuses

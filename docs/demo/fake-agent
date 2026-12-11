@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# A stand-in for a coding agent, for the demo: it reads the review, fixes the
+# code, answers each item and closes the review, the way the revu skill asks.
+say() { printf '\033[38;5;173m●\033[0m %s\n' "$*"; sleep 0.7; }
+run() { printf '\033[2m  $ %s\033[0m\n' "$*"; sleep 0.4; "$@" | sed 's/^/    /'; sleep 0.8; }
+say "Reading the review"
+printf '\033[2m  $ revu feedback\033[0m\n'; sleep 0.4
+revu feedback | grep -E '^(## |### |- L)' | sed 's/^/    /'; sleep 1.2
+python3 - <<'PY'
+import re
+s = open("cart.py").read()
+s = s.replace("from dataclasses import dataclass\n", "import logging\nfrom dataclasses import dataclass\n\nlog = logging.getLogger(__name__)\n", 1)
+s = s.replace("def subtotal(items):\n", "def subtotal(items):\n    log.debug(\"subtotal of %d items\", len(items))\n", 1)
+open("cart.py", "w").write(s)
+open("test_cart.py", "a").write('\n\ndef test_describe():\n    assert describe([Item("tea", 2.5, 2)]) == "2 x tea @ 2.50"\n')
+t = open("test_cart.py").read().replace("from cart import Item, total", "from cart import Item, describe, total")
+open("test_cart.py", "w").write(t)
+PY
+say "Edited cart.py and test_cart.py"
+run revu reply 1 "Added test_describe"
+run revu reply 2 "Replaced the print with log.debug"
+run revu feedback --done
+say "Done. Run revu to review these changes."

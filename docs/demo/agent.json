@@ -1,0 +1,5 @@
+[["sleep",0.5],["type","agent \"address the review\""],["sleep",0.4],["key","enter"],["sleep",9.5],
+ ["type","revu"],["sleep",0.3],["key","enter"],["sleep",2.5],
+ ["key","i"],["sleep",3.5],["key","esc"],["sleep",0.8],
+ ["key","s"],["sleep",2.5],["key","J"],["sleep",2.0],["key","s"],["sleep",0.8],
+ ["key","q"],["sleep",0.6],["key","y"],["sleep",1.0]]
