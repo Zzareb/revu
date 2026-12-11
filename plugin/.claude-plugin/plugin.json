@@ -1,0 +1,6 @@
+{
+  "name": "revu",
+  "version": "0.1.0",
+  "description": "Close the loop with the revu TUI: Claude acts on the hunks you rejected and the comments you left.",
+  "keywords": ["code-review", "diff", "tui", "feedback"]
+}

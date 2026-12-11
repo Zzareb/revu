@@ -1,0 +1,386 @@
+//! Loading and parsing unified diffs from git.
+
+use anyhow::{bail, Context, Result};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Untracked files bigger than this are listed but their content is not shown.
+const MAX_UNTRACKED_BYTES: u64 = 512 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    Context,
+    Add,
+    Del,
+    NoNewline,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiffLine {
+    pub kind: LineKind,
+    pub text: String,
+    pub old_no: Option<u32>,
+    pub new_no: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Hunk {
+    /// The `@@ ... @@` line, or a description for synthetic hunks.
+    pub header: String,
+    pub old_start: u32,
+    pub old_len: u32,
+    pub new_start: u32,
+    pub new_len: u32,
+    pub lines: Vec<DiffLine>,
+    /// Exact patch text of this hunk (header + lines), newline-terminated.
+    pub raw: String,
+    /// A placeholder hunk for files without textual hunks (binary, mode change, ...).
+    pub synthetic: bool,
+}
+
+impl Hunk {
+    pub fn synthetic(desc: impl Into<String>) -> Self {
+        Hunk { header: desc.into(), synthetic: true, ..Default::default() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Modified,
+    Added,
+    Deleted,
+    Untracked,
+    Binary,
+    ModeOnly,
+}
+
+impl FileKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            FileKind::Modified => "modified",
+            FileKind::Added => "added",
+            FileKind::Deleted => "deleted",
+            FileKind::Untracked => "new file",
+            FileKind::Binary => "binary",
+            FileKind::ModeOnly => "mode change",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FileDiff {
+    pub path: String,
+    pub kind: FileKind,
+    /// Everything before the first hunk (`diff --git`, `index`, `---`, `+++`, ...).
+    pub header: String,
+    pub hunks: Vec<Hunk>,
+    pub adds: usize,
+    pub dels: usize,
+}
+
+impl FileDiff {
+    /// Files whose hunks can only be accepted or rejected together.
+    pub fn whole_file(&self) -> bool {
+        self.kind != FileKind::Modified
+    }
+
+    /// A patch containing only the given hunks of this file.
+    pub fn patch(&self, hunks: &[usize]) -> String {
+        let mut s = self.header.clone();
+        for &i in hunks {
+            s.push_str(&self.hunks[i].raw);
+        }
+        s
+    }
+}
+
+fn parse_range(s: &str) -> (u32, u32) {
+    let mut it = s.splitn(2, ',');
+    let start = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let len = it.next().map(|x| x.parse().unwrap_or(0)).unwrap_or(1);
+    (start, len)
+}
+
+fn parse_hunk_header(l: &str) -> (u32, u32, u32, u32) {
+    let mut parts = l.split_whitespace().skip(1);
+    let old = parts.next().unwrap_or("-0").trim_start_matches('-');
+    let new = parts.next().unwrap_or("+0").trim_start_matches('+');
+    let (a, b) = parse_range(old);
+    let (c, d) = parse_range(new);
+    (a, b, c, d)
+}
+
+/// Extract the path from `diff --git a/P b/P` (renames are disabled, so both sides match).
+fn path_from_git_header(l: &str) -> String {
+    let s = l["diff --git ".len()..].trim_end_matches('\r');
+    if s.len() >= 5 && (s.len() - 1).is_multiple_of(2) {
+        let half = (s.len() - 1) / 2;
+        if s.is_char_boundary(half) && s.is_char_boundary(half + 1) {
+            let (a, b) = (&s[..half], &s[half + 1..]);
+            if a.starts_with("a/") && b.starts_with("b/") && a[2..] == b[2..] {
+                return a[2..].to_string();
+            }
+        }
+    }
+    s.rsplit_once(" b/").map(|(_, p)| p.to_string()).unwrap_or_else(|| s.to_string())
+}
+
+/// Parse `git diff` output into files and hunks.
+pub fn parse(text: &str) -> Vec<FileDiff> {
+    let mut files: Vec<FileDiff> = Vec::new();
+    let mut in_hunk = false;
+    let (mut o, mut n) = (0u32, 0u32);
+
+    for raw in text.split_inclusive('\n') {
+        let l = raw.strip_suffix('\n').unwrap_or(raw);
+        let with_nl = if raw.ends_with('\n') { raw.to_string() } else { format!("{raw}\n") };
+
+        if l.starts_with("diff --git ") {
+            files.push(FileDiff {
+                path: path_from_git_header(l),
+                kind: FileKind::Modified,
+                header: with_nl,
+                hunks: Vec::new(),
+                adds: 0,
+                dels: 0,
+            });
+            in_hunk = false;
+            continue;
+        }
+        let Some(f) = files.last_mut() else { continue };
+
+        if l.starts_with("@@ ") {
+            let (a, b, c, d) = parse_hunk_header(l);
+            f.hunks.push(Hunk {
+                header: l.to_string(),
+                old_start: a,
+                old_len: b,
+                new_start: c,
+                new_len: d,
+                lines: Vec::new(),
+                raw: with_nl,
+                synthetic: false,
+            });
+            (o, n) = (a, c);
+            in_hunk = true;
+            continue;
+        }
+
+        if in_hunk {
+            let (kind, text) = match l.as_bytes().first() {
+                Some(b'+') => (LineKind::Add, &l[1..]),
+                Some(b'-') => (LineKind::Del, &l[1..]),
+                Some(b' ') => (LineKind::Context, &l[1..]),
+                Some(b'\\') => (LineKind::NoNewline, l),
+                None => (LineKind::Context, ""),
+                _ => continue,
+            };
+            let (old_no, new_no) = match kind {
+                LineKind::Context => {
+                    o += 1;
+                    n += 1;
+                    (Some(o - 1), Some(n - 1))
+                }
+                LineKind::Add => {
+                    n += 1;
+                    f.adds += 1;
+                    (None, Some(n - 1))
+                }
+                LineKind::Del => {
+                    o += 1;
+                    f.dels += 1;
+                    (Some(o - 1), None)
+                }
+                LineKind::NoNewline => (None, None),
+            };
+            let h = f.hunks.last_mut().expect("in_hunk implies a hunk");
+            h.lines.push(DiffLine { kind, text: text.to_string(), old_no, new_no });
+            h.raw.push_str(&with_nl);
+        } else {
+            if l.starts_with("new file mode") {
+                f.kind = FileKind::Added;
+            } else if l.starts_with("deleted file mode") {
+                f.kind = FileKind::Deleted;
+            } else if l.starts_with("Binary files ") || l == "GIT binary patch" {
+                f.kind = FileKind::Binary;
+            }
+            f.header.push_str(&with_nl);
+        }
+    }
+
+    for f in &mut files {
+        if f.hunks.is_empty() {
+            let desc = match f.kind {
+                FileKind::Binary => "binary file changed (content not shown)".to_string(),
+                FileKind::Added => "new empty file".to_string(),
+                FileKind::Deleted => "empty file deleted".to_string(),
+                _ => {
+                    f.kind = FileKind::ModeOnly;
+                    let modes: Vec<&str> = f
+                        .header
+                        .lines()
+                        .filter(|l| l.starts_with("old mode") || l.starts_with("new mode"))
+                        .collect();
+                    format!("file mode changed ({})", modes.join(" → "))
+                }
+            };
+            f.hunks.push(Hunk::synthetic(desc));
+        }
+    }
+    files
+}
+
+pub fn git(root: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.current_dir(root);
+    c
+}
+
+/// Run git and return stdout; fails on a non-zero exit.
+pub fn git_out(root: &Path, args: &[&str]) -> Result<String> {
+    let out = git(root).args(args).output().context("failed to run git")?;
+    if !out.status.success() {
+        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Run git with `input` on stdin.
+pub fn git_stdin(root: &Path, args: &[&str], input: &str) -> Result<()> {
+    let mut child = git(root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("failed to run git")?;
+    child.stdin.take().expect("piped stdin").write_all(input.as_bytes())?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+pub fn repo_root() -> Result<PathBuf> {
+    let s = git_out(Path::new("."), &["rev-parse", "--show-toplevel"])
+        .context("revu must be run inside a git repository")?;
+    Ok(PathBuf::from(s.trim()))
+}
+
+const DIFF_ARGS: &[&str] = &[
+    "-c",
+    "core.quotepath=false",
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-renames",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+/// Load the changes to review. `git_args` are passed to `git diff`;
+/// `context` is the number of unchanged lines around each hunk.
+pub fn load(root: &Path, git_args: &[String], untracked: bool, context: u32) -> Result<Vec<FileDiff>> {
+    let unified = format!("-U{context}");
+    let mut args: Vec<&str> = DIFF_ARGS.to_vec();
+    args.push(&unified);
+    args.extend(git_args.iter().map(String::as_str));
+    let mut files = parse(&git_out(root, &args)?);
+
+    if untracked {
+        let list = git_out(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+        for p in list.split('\0').filter(|p| !p.is_empty() && !p.starts_with(".revu/")) {
+            files.push(untracked_file(root, p)?);
+        }
+    }
+    Ok(files)
+}
+
+fn untracked_file(root: &Path, path: &str) -> Result<FileDiff> {
+    let size = std::fs::metadata(root.join(path)).map(|m| m.len()).unwrap_or(0);
+    let mut f = if size > MAX_UNTRACKED_BYTES {
+        FileDiff {
+            path: path.to_string(),
+            kind: FileKind::Untracked,
+            header: String::new(),
+            hunks: vec![Hunk::synthetic(format!("large new file ({} KB, content not shown)", size / 1024))],
+            adds: 0,
+            dels: 0,
+        }
+    } else {
+        let mut args: Vec<&str> = DIFF_ARGS.to_vec();
+        args.extend(["--no-index", "--", "/dev/null", path]);
+        let out = git(root).args(&args).output().context("failed to run git")?;
+        // `git diff --no-index` exits with 1 when the files differ.
+        if !matches!(out.status.code(), Some(0) | Some(1)) {
+            bail!("git diff {path}: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        let mut parsed = parse(&String::from_utf8_lossy(&out.stdout));
+        if parsed.is_empty() {
+            FileDiff {
+                path: String::new(),
+                kind: FileKind::Untracked,
+                header: String::new(),
+                hunks: vec![Hunk::synthetic("new empty file")],
+                adds: 0,
+                dels: 0,
+            }
+        } else {
+            parsed.remove(0)
+        }
+    };
+    f.path = path.to_string();
+    f.kind = FileKind::Untracked;
+    Ok(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "diff --git a/src/my file.rs b/src/my file.rs
+index 1111111..2222222 100644
+--- a/src/my file.rs
++++ b/src/my file.rs
+@@ -1,3 +1,4 @@ fn main() {
+ a
+-b
++B
++c
+ d
+@@ -10 +11,0 @@
+-gone
+\\ No newline at end of file
+diff --git a/img.png b/img.png
+index 1..2 100644
+Binary files a/img.png and b/img.png differ
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+";
+
+    #[test]
+    fn parses_files_hunks_and_line_numbers() {
+        let files = parse(SAMPLE);
+        assert_eq!(files.len(), 3);
+        let f = &files[0];
+        assert_eq!(f.path, "src/my file.rs");
+        assert_eq!(f.kind, FileKind::Modified);
+        assert_eq!((f.adds, f.dels), (2, 2));
+        assert_eq!(f.hunks.len(), 2);
+        let h = &f.hunks[0];
+        assert_eq!((h.old_start, h.old_len, h.new_start, h.new_len), (1, 3, 1, 4));
+        assert_eq!(h.lines[1].kind, LineKind::Del);
+        assert_eq!(h.lines[1].old_no, Some(2));
+        assert_eq!(h.lines[3].new_no, Some(3));
+        assert_eq!(h.lines[4].old_no, Some(3));
+        assert_eq!(h.lines[4].new_no, Some(4));
+        assert_eq!(f.hunks[1].lines[1].kind, LineKind::NoNewline);
+        assert!(f.patch(&[1]).ends_with("-gone\n\\ No newline at end of file\n"));
+        assert_eq!(files[1].kind, FileKind::Binary);
+        assert!(files[1].hunks[0].synthetic);
+        assert_eq!(files[2].kind, FileKind::ModeOnly);
+    }
+}

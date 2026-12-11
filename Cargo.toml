@@ -1,0 +1,21 @@
+[package]
+name = "revu"
+version = "0.1.0"
+edition = "2021"
+description = "Review AI-generated code changes hunk by hunk in your terminal, then hand feedback back to the agent"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+ratatui = "0.29"
+syntect = "5"
+two-face = "0.4"
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
