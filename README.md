@@ -202,7 +202,8 @@ merge-base), so anything `main` gained since then stays out of the way. Any bran
 | `J` `K` / `→` `←` | next / previous file |
 | `Tab` | focus the file list: `j`/`k` pick a file, `a`/`r` accept/reject it whole, `Enter` back to the diff |
 | `a` / `r` | accept / reject hunk, jump to next pending |
-| `A` / `R` | accept / reject whole file |
+| `A` / `R` | accept / reject whole file (in the file list: every file of its directory; `U` resets them) |
+| `+` / `-` | show 5 more / fewer lines of the file around the hunk |
 | `u` | reset hunk to pending |
 | `v` | select lines: then `a` / `r` / `u` decide only them, `c` comments on them, `Esc` cancels |
 | `c` | comment on the line (on the `@@` line: the whole hunk) |
