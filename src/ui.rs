@@ -442,7 +442,7 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
         ]),
         Mode::ConfirmQuit => Line::from(vec![
             Span::styled(
-                " Quit without writing? Your review will be lost. ",
+                " Quit without writing? Your draft is kept for next time. ",
                 Style::new().fg(pal.del_fg).add_modifier(Modifier::BOLD),
             ),
             Span::styled("[y/N]", Style::new().fg(pal.accent)),
