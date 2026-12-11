@@ -154,7 +154,11 @@ pub fn render(r: &Review, applied: bool) -> String {
     }
 
     if rejected.is_empty() && commented.is_empty() && r.note.trim().is_empty() {
-        s.push_str("No change requests. Everything reviewed was accepted.\n");
+        s.push_str(match (a, p) {
+            (0, _) => "No decisions or comments yet: nothing to change.\n",
+            (_, 0) => "No change requests. Everything was accepted.\n",
+            _ => "No change requests. Everything reviewed so far was accepted.\n",
+        });
     }
     s.push_str(
         "\n---\n\nWhen every item is addressed, close this review by running `revu feedback --done`. \
@@ -162,4 +166,32 @@ pub fn render(r: &Review, applied: bool) -> String {
          written it is marked stale, and line numbers may be off.\n",
     );
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::parse;
+
+    fn review() -> Review {
+        let d = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@\n-c\n+d\n";
+        Review::new(parse(d.as_bytes()))
+    }
+
+    #[test]
+    fn says_nothing_was_accepted_when_nothing_was_decided() {
+        let r = review();
+        let md = render(&r, true);
+        assert!(md.contains("No decisions or comments yet"), "{md}");
+        assert!(!md.contains("accepted."), "{md}");
+    }
+
+    #[test]
+    fn says_everything_was_accepted_only_when_it_was() {
+        let mut r = review();
+        r.decide(0, 0, Decision::Accept);
+        assert!(render(&r, true).contains("Everything reviewed so far was accepted"));
+        r.decide(0, 1, Decision::Accept);
+        assert!(render(&r, true).contains("Everything was accepted"));
+    }
 }
