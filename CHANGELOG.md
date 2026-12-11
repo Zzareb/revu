@@ -37,6 +37,9 @@
   `refs/revu/<id>`.
 
 ### Changed
+- Prebuilt binaries: tagging `v<version>` builds static Linux and macOS binaries (x86_64, arm64) and publishes them on
+  a GitHub release. `install.sh` downloads the one for your machine and checks its SHA-256, and builds from source
+  only when none fits (or with `--from-source`); it also works piped from curl.
 - `revu status` and `revu feedback` skip the full working-tree snapshot when a reviewed file already changed.
 - Rust 1.88 or newer is required (`rust-version` in Cargo.toml, checked by install.sh and CI).
 
