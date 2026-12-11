@@ -18,6 +18,10 @@
 - Search with `/` (Enter again finds the next match); in the file list, `/` filters files and `h` hides the ones
   already decided.
 - Side-by-side view: `s` shows the old and new lines next to each other.
+- Your own themes: `.tmTheme` files in `~/.config/revu/themes/` are listed, cycled with `t` and picked by name;
+  `--theme` also takes a path to one.
+- `[colors]` in the config overrides the interface colors (`background = "terminal"` keeps the terminal's own), and
+  `icons = "ascii"` swaps `✓ ✗ ○ ◐ ↪ ✎` for plain ASCII marks on fonts without them.
 - `revu commit`: commits what is staged with a message built from the last review (`--edit`, `--dry-run`).
 - `revu export`: posts the last review on the branch's GitHub pull request, inline comments included. It uses `gh`
   when installed and signed in, else curl with GH_TOKEN / GITHUB_TOKEN; with neither it saves the request to

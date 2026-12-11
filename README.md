@@ -218,7 +218,7 @@ Put a `.revu.toml` at the root of the repository (shared with your team), or `~/
 defaults. The repository file wins for single values; lists from both apply.
 
 ```toml
-theme = "Nord"                          # color theme (see revu --list-themes)
+theme = "Nord"                          # color theme (see revu --list-themes, and themes below)
 context = 2                             # lines of context around changes, like -U
 ignore = ["Cargo.lock", "**/*.snap"]    # never shown, never changed by revu (--no-ignore shows them)
 accept = ["package-lock.json"]          # accepted in advance in the reviewer (u to undo)
@@ -226,6 +226,48 @@ accept = ["package-lock.json"]          # accepted in advance in the reviewer (u
 
 A pattern without `/` matches the file name in any directory, like `.gitignore`. Command-line flags win over the file.
 Hunk ids depend on the context, so agents and people sharing a `.revu.toml` see the same ids.
+
+### Themes, colors and fonts
+
+**Themes.** revu ships the 25+ syntax themes of [bat](https://github.com/sharkdp/bat) (`revu --list-themes`).
+Pick one with `--theme`, `theme = "..."` in the config, or press `t` in the reviewer to cycle through the usual
+dark and light ones. The interface (backgrounds of added and removed lines, cursor, badges) follows the theme.
+
+**Your own theme.** Any TextMate / Sublime `.tmTheme` file works: drop it in `~/.config/revu/themes/` and it is
+listed by `--list-themes`, cycled by `t` and selected by its file name (`theme = "my-theme"`). You can also give a
+path: `revu --theme ~/themes/my-theme.tmTheme`. Most editor color schemes exist in this format (search "tmTheme").
+
+**Colors.** A `[colors]` table overrides the interface colors on top of any theme. Each value is `"#rrggbb"`,
+`"#rgb"`, a terminal color name (`"blue"`, `"lightgreen"`), a 256-palette number (`"208"`), or `"terminal"` for the
+terminal's own color. Unset keys follow the theme.
+
+```toml
+[colors]
+background = "terminal"   # keep your terminal's background (and its transparency)
+foreground = "#d8dee9"
+dim        = "#6b7280"    # line numbers, hints, pending marks
+accent     = "#88c0d0"    # cursor gutter, title, selection
+added      = "#a3be8c"    # + lines, ✓ marks
+added_bg   = "#2e3b2e"    # background of + lines
+removed    = "#bf616a"    # - lines, ✗ marks
+removed_bg = "#3b2e30"    # background of - lines
+cursor     = "#434c5e"    # cursor line tint
+warning    = "#ebcb8b"    # branch badge, BY LINE, comments
+```
+
+By default `added_bg` and `removed_bg` are `added` and `removed` blended into the background. Use hex colors for
+`accent`, `added` and `removed` if you leave those two unset, so they can be blended.
+
+**Fonts.** revu draws text; your terminal picks the font, so set it there (Ghostty, iTerm2, WezTerm, Kitty,
+Windows Terminal...). Any monospace font works; ones with good Unicode coverage (JetBrains Mono, Fira Code,
+Cascadia Code, any Nerd Font) show the marks `✓ ✗ ○ ◐ ↪ ✎` cleanly. If yours shows boxes or question marks, use
+plain ASCII marks (`+ x - ~ > *`):
+
+```toml
+icons = "ascii"
+```
+
+The GIFs above use JetBrains Mono and the OneHalfDark theme.
 
 ## Using revu from agents
 
