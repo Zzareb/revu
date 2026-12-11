@@ -93,9 +93,64 @@ pub fn write(root: &Path, review: &Review, apply_changes: bool) -> Result<Outcom
     }
     let base = review.base.as_ref().map(|b| b.name.as_str());
     let stamps = stamp::take_all(root, review.files.iter().map(|f| f.path.as_str()));
-    out.review = Some(state::record(root, &md, apply_changes, review.counts(), base, stamps, items)?);
+    let details = state::Details { items, note: review.note.trim().to_string(), comments: line_comments(review) };
+    out.review = Some(state::record(root, &md, apply_changes, review.counts(), base, stamps, details)?);
     out.feedback = state::feedback_path(root);
     Ok(out)
+}
+
+/// Every comment as a comment on lines, plus a note on each rejected hunk
+/// nobody commented on, for code hosts (`revu export`).
+pub fn line_comments(review: &Review) -> Vec<state::LineComment> {
+    use crate::diff::LineKind;
+    let mut out = Vec::new();
+    let at = |l: &crate::diff::DiffLine| match (l.kind, l.new_no, l.old_no) {
+        (LineKind::Del, _, Some(o)) => Some(("LEFT", o)),
+        (_, Some(n), _) => Some(("RIGHT", n)),
+        _ => None,
+    };
+    for (fi, f) in review.files.iter().enumerate() {
+        for (hi, h) in f.hunks.iter().enumerate() {
+            if h.synthetic {
+                continue;
+            }
+            let first_change = h.lines.iter().find(|l| matches!(l.kind, LineKind::Add | LineKind::Del)).and_then(at);
+            let mut commented = false;
+            for (&(_, _, li), body) in review.comments.range((fi, hi, None)..=(fi, hi, Some(usize::MAX))) {
+                let target = match li {
+                    Some(l) => at(&h.lines[l]),
+                    None => first_change,
+                };
+                let Some((side, line)) = target else { continue };
+                let start_line = review
+                    .ranges
+                    .get(&(fi, hi, li))
+                    .and_then(|s| at(&h.lines[*s]))
+                    .filter(|(s, n)| *s == side && *n < line)
+                    .map(|(_, n)| n);
+                let rejected = matches!(review.decisions[fi][hi], Decision::Reject);
+                let body = if rejected { format!("**Rejected.** {body}") } else { body.clone() };
+                out.push(state::LineComment { path: f.path.clone(), side: side.into(), line, start_line, body });
+                commented = true;
+            }
+            let rejected = review.decisions[fi][hi] == Decision::Reject
+                || (review.decisions[fi][hi] == Decision::Mixed
+                    && review.line_decisions(fi, hi).contains(&Decision::Reject));
+            if rejected && !commented {
+                if let Some((side, line)) = first_change {
+                    let body = "**Rejected** (no reason given).".to_string();
+                    out.push(state::LineComment {
+                        path: f.path.clone(),
+                        side: side.into(),
+                        line,
+                        start_line: None,
+                        body,
+                    });
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Run `git apply` with `flags` on part of `f`. Patches without context lines
