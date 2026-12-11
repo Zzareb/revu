@@ -17,6 +17,8 @@ pub struct Outcome {
     pub backup: Option<PathBuf>,
     pub review: Option<ReviewState>,
     pub errors: Vec<String>,
+    /// Files whose decisions could not be applied (their hunks are unchanged).
+    pub failed: Vec<String>,
     /// Branch review: files reverted in the working tree whose revert could not
     /// also be staged (the index holds other edits to those lines).
     pub unstaged: Vec<String>,
@@ -36,11 +38,11 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
     if !review.decisions.iter().flatten().any(|d| *d != Decision::Pending) {
         return Ok(out);
     }
-    let full: String = review
+    let full: Vec<u8> = review
         .files
         .iter()
         .filter(|f| f.kind != FileKind::Untracked)
-        .map(|f| f.patch(&(0..f.hunks.len()).filter(|&i| !f.hunks[i].synthetic).collect::<Vec<_>>()))
+        .flat_map(|f| f.patch(&(0..f.hunks.len()).filter(|&i| !f.hunks[i].synthetic).collect::<Vec<_>>()))
         .collect();
     if !full.is_empty() {
         let p = dir.join(format!("backup-{ts}.patch"));
@@ -50,6 +52,7 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
     for (i, f) in review.files.iter().enumerate() {
         if let Err(e) = apply_file(root, &dir, ts, f, &review.decisions[i], review.base.as_ref(), &mut out) {
             out.errors.push(format!("{}: {e:#}", f.path));
+            out.failed.push(f.path.clone());
         }
     }
     Ok(out)
@@ -74,18 +77,40 @@ pub fn unstaged_note(path: &str) -> String {
     )
 }
 
-/// Move a file to `.revu/trash/<ts>/` instead of deleting it.
-fn trash(root: &Path, dir: &Path, ts: u128, path: &str) -> Result<()> {
-    let src = root.join(path);
-    if !src.exists() {
-        return Ok(());
-    }
+fn trash_path(dir: &Path, ts: u128, path: &str) -> Result<PathBuf> {
     let dst = dir.join("trash").join(ts.to_string()).join(path);
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::copy(&src, &dst).context("backing up file to .revu/trash")?;
-    fs::remove_file(src)?;
+    Ok(dst)
+}
+
+/// Move a file to `.revu/trash/<ts>/` instead of deleting it. Symlinks
+/// (broken ones included) are moved as links, not followed.
+fn trash(root: &Path, dir: &Path, ts: u128, path: &str) -> Result<()> {
+    let src = root.join(path);
+    let Ok(meta) = fs::symlink_metadata(&src) else { return Ok(()) };
+    let dst = trash_path(dir, ts, path)?;
+    if fs::rename(&src, &dst).is_err() {
+        if meta.file_type().is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&src)?, &dst).context("backing up link to .revu/trash")?;
+        } else {
+            fs::copy(&src, &dst).context("backing up file to .revu/trash")?;
+        }
+        fs::remove_file(&src)?;
+    }
+    Ok(())
+}
+
+/// Copy a file's current content to `.revu/trash/<ts>/` before git overwrites
+/// it. Binary changes are not in the backup patch, so this is their backup.
+fn keep_copy(root: &Path, dir: &Path, ts: u128, path: &str) -> Result<()> {
+    let src = root.join(path);
+    if !fs::symlink_metadata(&src).map(|m| m.is_file()).unwrap_or(false) {
+        return Ok(());
+    }
+    fs::copy(&src, trash_path(dir, ts, path)?).context("backing up file to .revu/trash")?;
     Ok(())
 }
 
@@ -102,6 +127,7 @@ fn revert_to_base(root: &Path, dir: &Path, ts: u128, f: &FileDiff, rejected: &[u
             let spec = format!("{}:{path}", b.merge_base);
             let in_base = git(root).args(["cat-file", "-e", &spec]).output()?.status.success();
             if in_base {
+                keep_copy(root, dir, ts, path)?;
                 git_out(root, &["checkout", &b.merge_base, "--", path])?;
             } else {
                 trash(root, dir, ts, path)?;
@@ -156,6 +182,7 @@ fn apply_file(
                 git_out(root, &["add", "--", path])?;
                 out.staged += 1;
             } else if !rejected.is_empty() {
+                keep_copy(root, dir, ts, path)?;
                 git_out(root, &["checkout", "--", path])?;
                 out.reverted += 1;
             }

@@ -249,6 +249,14 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     let root = diff::repo_root()?;
+    let conflicts = diff::unmerged(&root)?;
+    if !conflicts.is_empty() && !matches!(cli.cmd, Some(Cmd::Feedback { .. }) | Some(Cmd::Status { .. })) {
+        bail!(
+            "{} file(s) have unresolved merge conflicts: {}. Resolve them (or `git merge --abort`) before reviewing.",
+            conflicts.len(),
+            conflicts.join(", ")
+        );
+    }
     let base = cli.base.as_deref().map(|b| Base::resolve(&root, b)).transpose()?;
     let base_args = base.as_ref().map(Base::diff_args).unwrap_or_default();
     let load = || diff::load(&root, &base_args, !cli.no_untracked, cli.context);
@@ -260,7 +268,7 @@ fn run() -> Result<i32> {
         Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json, base.clone()),
         Some(Cmd::Reject(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Reject, s.json, base.clone()),
         Some(Cmd::Feedback { done, json }) => cli::feedback(&root, *done, *json),
-        Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref()),
+        Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref(), &conflicts),
         Some(Cmd::Guide) => unreachable!(),
     }
 }

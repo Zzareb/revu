@@ -14,6 +14,9 @@ The user reviewed your changes in **revu**, a terminal diff reviewer, and left f
 2. Their decisions are already applied:
    - Accepted hunks are **staged**. Leave them alone unless a comment asks for a change.
    - Rejected hunks were **reverted**. Do not reapply them as they were.
+   - If the review says it is a **branch review**, accepted hunks were left as they are and the
+     reverts of rejected hunks are **staged**: keep them staged, and commit them only if the user
+     asks.
 3. Address every item, in order: the overall note, each rejected change (follow the reviewer's
    notes, or drop the change if they gave no reason and it is not needed), and each comment on
    kept changes. Read the surrounding code before editing.

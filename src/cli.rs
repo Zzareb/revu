@@ -239,6 +239,16 @@ pub fn decide(
         .map(|(f, h)| ids[f][h].clone())
         .collect();
     let out = apply::apply(root, &review)?;
+    // Report only what was applied: a file whose patch failed is left as it was.
+    let (affected, failed): (Vec<(String, String)>, Vec<(String, String)>) = affected
+        .into_iter()
+        .map(|id| {
+            let fi = ids.iter().position(|f| f.contains(&id)).expect("id from this diff");
+            (id, review.files[fi].path.clone())
+        })
+        .partition(|(_, path)| !out.failed.contains(path));
+    let affected: Vec<String> = affected.into_iter().map(|(id, _)| id).collect();
+    let failed: Vec<String> = failed.into_iter().map(|(id, _)| id).collect();
     let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
     let action = if d == Decision::Accept { "accept" } else { "reject" };
     let branch = review.base.is_some();
@@ -247,6 +257,7 @@ pub fn decide(
             "action": action,
             "base": review.base.as_ref().map(|b| b.name.clone()),
             "hunks": affected,
+            "failed": failed,
             "staged": out.staged,
             "reverted": out.reverted,
             "backup": out.backup.as_deref().map(rel),
@@ -254,7 +265,9 @@ pub fn decide(
             "unstaged": out.unstaged,
         }));
     } else {
-        if d == Decision::Accept && branch {
+        if affected.is_empty() {
+            // Nothing applied; the errors below say why.
+        } else if d == Decision::Accept && branch {
             println!("approved {} hunk(s): {} (with --base, accepted hunks stay as they are)", affected.len(), affected.join(" "));
         } else if d == Decision::Accept {
             println!("staged {} hunk(s): {}", affected.len(), affected.join(" "));
@@ -271,6 +284,9 @@ pub fn decide(
         }
         for e in &out.errors {
             eprintln!("revu: error: {e}");
+        }
+        if !failed.is_empty() {
+            eprintln!("revu: not applied, still pending: {}", failed.join(" "));
         }
     }
     Ok(if out.errors.is_empty() { 0 } else { 1 })
@@ -351,7 +367,7 @@ pub fn feedback(root: &Path, done: bool, json_out: bool) -> Result<i32> {
 }
 
 /// One-shot overview of pending changes and the review state.
-pub fn status(root: &Path, files: &[FileDiff], json_out: bool, base: Option<&Base>) -> Result<i32> {
+pub fn status(root: &Path, files: &[FileDiff], json_out: bool, base: Option<&Base>, conflicts: &[String]) -> Result<i32> {
     let hunks: usize = files.iter().map(|f| f.hunks.len()).sum();
     let (st, live) = state::live(root)?;
     if json_out {
@@ -361,6 +377,7 @@ pub fn status(root: &Path, files: &[FileDiff], json_out: bool, base: Option<&Bas
                 "hunks": hunks,
                 "base": base.map(|b| b.name.clone()),
                 "merge_base": base.map(|b| b.merge_base.clone()),
+                "conflicts": conflicts,
             },
             "review": review_json(root, st.as_ref(), live, false)?,
         }));
@@ -385,6 +402,9 @@ pub fn status(root: &Path, files: &[FileDiff], json_out: bool, base: Option<&Bas
         (Some(st), Live::Done) => format!("done ({})", state::ago(st.done_at.unwrap_or(st.created))),
         _ => "none".into(),
     };
+    if !conflicts.is_empty() {
+        println!("conflicts: {} unmerged file(s): {}. Resolve them before reviewing.", conflicts.len(), conflicts.join(", "));
+    }
     println!("review:  {line}");
     Ok(0)
 }

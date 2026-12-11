@@ -33,8 +33,11 @@ pub struct Hunk {
     pub new_start: u32,
     pub new_len: u32,
     pub lines: Vec<DiffLine>,
-    /// Exact patch text of this hunk (header + lines), newline-terminated.
+    /// Patch text of this hunk (header + lines), newline-terminated, for display.
+    /// Bytes that are not UTF-8 are replaced; use `bytes` to apply the patch.
     pub raw: String,
+    /// Exact patch bytes of this hunk, as git printed them.
+    pub bytes: Vec<u8>,
     /// A placeholder hunk for files without textual hunks (binary, mode change, ...).
     pub synthetic: bool,
 }
@@ -74,6 +77,8 @@ pub struct FileDiff {
     pub kind: FileKind,
     /// Everything before the first hunk (`diff --git`, `index`, `---`, `+++`, ...).
     pub header: String,
+    /// Exact bytes of `header`.
+    pub header_bytes: Vec<u8>,
     pub hunks: Vec<Hunk>,
     pub adds: usize,
     pub dels: usize,
@@ -85,11 +90,12 @@ impl FileDiff {
         self.kind != FileKind::Modified
     }
 
-    /// A patch containing only the given hunks of this file.
-    pub fn patch(&self, hunks: &[usize]) -> String {
-        let mut s = self.header.clone();
+    /// A patch containing only the given hunks of this file, byte for byte as
+    /// git printed it (so files that are not UTF-8 still apply).
+    pub fn patch(&self, hunks: &[usize]) -> Vec<u8> {
+        let mut s = self.header_bytes.clone();
         for &i in hunks {
-            s.push_str(&self.hunks[i].raw);
+            s.extend_from_slice(&self.hunks[i].bytes);
         }
         s
     }
@@ -111,9 +117,55 @@ fn parse_hunk_header(l: &str) -> (u32, u32, u32, u32) {
     (a, b, c, d)
 }
 
+/// Decode a C-style quoted path as git prints it (`"a/qu\\"ote"`), starting at
+/// the opening quote. Returns the path and the rest of the string.
+fn unquote(s: &str) -> Option<(String, &str)> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'"') {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut i = 1;
+    while i < b.len() {
+        match b[i] {
+            b'"' => return Some((String::from_utf8_lossy(&out).into_owned(), &s[i + 1..])),
+            b'\\' if i + 1 < b.len() => {
+                i += 1;
+                match b[i] {
+                    b'0'..=b'7' => {
+                        let mut v: u32 = 0;
+                        let mut n = 0;
+                        while n < 3 && i < b.len() && (b'0'..=b'7').contains(&b[i]) {
+                            v = v * 8 + (b[i] - b'0') as u32;
+                            i += 1;
+                            n += 1;
+                        }
+                        out.push(v as u8);
+                        continue;
+                    }
+                    b'a' => out.push(7),
+                    b'b' => out.push(8),
+                    b't' => out.push(b'\t'),
+                    b'n' => out.push(b'\n'),
+                    b'v' => out.push(11),
+                    b'f' => out.push(12),
+                    b'r' => out.push(b'\r'),
+                    c => out.push(c),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Extract the path from `diff --git a/P b/P` (renames are disabled, so both sides match).
 fn path_from_git_header(l: &str) -> String {
     let s = l["diff --git ".len()..].trim_end_matches('\r');
+    if let Some((a, _)) = unquote(s) {
+        return a.strip_prefix("a/").unwrap_or(&a).to_string();
+    }
     if s.len() >= 5 && (s.len() - 1).is_multiple_of(2) {
         let half = (s.len() - 1) / 2;
         if s.is_char_boundary(half) && s.is_char_boundary(half + 1) {
@@ -127,20 +179,26 @@ fn path_from_git_header(l: &str) -> String {
 }
 
 /// Parse `git diff` output into files and hunks.
-pub fn parse(text: &str) -> Vec<FileDiff> {
+pub fn parse(text: &[u8]) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = Vec::new();
     let mut in_hunk = false;
     let (mut o, mut n) = (0u32, 0u32);
 
-    for raw in text.split_inclusive('\n') {
-        let l = raw.strip_suffix('\n').unwrap_or(raw);
-        let with_nl = if raw.ends_with('\n') { raw.to_string() } else { format!("{raw}\n") };
+    for rb in text.split_inclusive(|b| *b == b'\n') {
+        let mut bytes = rb.to_vec();
+        if !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
+        let decoded = String::from_utf8_lossy(&bytes).into_owned();
+        let l = decoded.strip_suffix('\n').unwrap_or(&decoded);
+        let with_nl = decoded.clone();
 
         if l.starts_with("diff --git ") {
             files.push(FileDiff {
                 path: path_from_git_header(l),
                 kind: FileKind::Modified,
                 header: with_nl,
+                header_bytes: bytes,
                 hunks: Vec::new(),
                 adds: 0,
                 dels: 0,
@@ -160,6 +218,7 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
                 new_len: d,
                 lines: Vec::new(),
                 raw: with_nl,
+                bytes,
                 synthetic: false,
             });
             (o, n) = (a, c);
@@ -197,6 +256,7 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
             let h = f.hunks.last_mut().expect("in_hunk implies a hunk");
             h.lines.push(DiffLine { kind, text: text.to_string(), old_no, new_no });
             h.raw.push_str(&with_nl);
+            h.bytes.extend_from_slice(&bytes);
         } else {
             if l.starts_with("new file mode") {
                 f.kind = FileKind::Added;
@@ -206,6 +266,7 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
                 f.kind = FileKind::Binary;
             }
             f.header.push_str(&with_nl);
+            f.header_bytes.extend_from_slice(&bytes);
         }
     }
 
@@ -279,8 +340,17 @@ pub fn git_out(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Run git and return raw stdout bytes; fails on a non-zero exit.
+pub fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let out = git(root).args(args).output().context("failed to run git")?;
+    if !out.status.success() {
+        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(out.stdout)
+}
+
 /// Run git with `input` on stdin.
-pub fn git_stdin(root: &Path, args: &[&str], input: &str) -> Result<()> {
+pub fn git_stdin(root: &Path, args: &[&str], input: &[u8]) -> Result<()> {
     let mut child = git(root)
         .args(args)
         .stdin(Stdio::piped())
@@ -288,12 +358,19 @@ pub fn git_stdin(root: &Path, args: &[&str], input: &str) -> Result<()> {
         .stderr(Stdio::piped())
         .spawn()
         .context("failed to run git")?;
-    child.stdin.take().expect("piped stdin").write_all(input.as_bytes())?;
+    child.stdin.take().expect("piped stdin").write_all(input)?;
     let out = child.wait_with_output()?;
     if !out.status.success() {
         bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(())
+}
+
+/// Files with unresolved merge conflicts. `git diff` shows them in a combined
+/// format revu cannot accept or reject hunk by hunk.
+pub fn unmerged(root: &Path) -> Result<Vec<String>> {
+    let out = git_bytes(root, &["-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=U", "-z"])?;
+    Ok(out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect())
 }
 
 pub fn repo_root() -> Result<PathBuf> {
@@ -320,7 +397,7 @@ pub fn load(root: &Path, git_args: &[String], untracked: bool, context: u32) -> 
     let mut args: Vec<&str> = DIFF_ARGS.to_vec();
     args.push(&unified);
     args.extend(git_args.iter().map(String::as_str));
-    let mut files = parse(&git_out(root, &args)?);
+    let mut files = parse(&git_bytes(root, &args)?);
 
     if untracked {
         let list = git_out(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
@@ -338,6 +415,7 @@ fn untracked_file(root: &Path, path: &str) -> Result<FileDiff> {
             path: path.to_string(),
             kind: FileKind::Untracked,
             header: String::new(),
+            header_bytes: Vec::new(),
             hunks: vec![Hunk::synthetic(format!("large new file ({} KB, content not shown)", size / 1024))],
             adds: 0,
             dels: 0,
@@ -350,12 +428,13 @@ fn untracked_file(root: &Path, path: &str) -> Result<FileDiff> {
         if !matches!(out.status.code(), Some(0) | Some(1)) {
             bail!("git diff {path}: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
-        let mut parsed = parse(&String::from_utf8_lossy(&out.stdout));
+        let mut parsed = parse(&out.stdout);
         if parsed.is_empty() {
             FileDiff {
                 path: String::new(),
                 kind: FileKind::Untracked,
                 header: String::new(),
+                header_bytes: Vec::new(),
                 hunks: vec![Hunk::synthetic("new empty file")],
                 adds: 0,
                 dels: 0,
@@ -396,7 +475,7 @@ new mode 100755
 
     #[test]
     fn parses_files_hunks_and_line_numbers() {
-        let files = parse(SAMPLE);
+        let files = parse(SAMPLE.as_bytes());
         assert_eq!(files.len(), 3);
         let f = &files[0];
         assert_eq!(f.path, "src/my file.rs");
@@ -411,7 +490,7 @@ new mode 100755
         assert_eq!(h.lines[4].old_no, Some(3));
         assert_eq!(h.lines[4].new_no, Some(4));
         assert_eq!(f.hunks[1].lines[1].kind, LineKind::NoNewline);
-        assert!(f.patch(&[1]).ends_with("-gone\n\\ No newline at end of file\n"));
+        assert!(f.patch(&[1]).ends_with(b"-gone\n\\ No newline at end of file\n"));
         assert_eq!(files[1].kind, FileKind::Binary);
         assert!(files[1].hunks[0].synthetic);
         assert_eq!(files[2].kind, FileKind::ModeOnly);
