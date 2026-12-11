@@ -64,7 +64,7 @@ FOR AGENTS AND SCRIPTS
 const AFTER_HELP: &str = "Run `revu --help` for how revu works, the keys and examples.";
 
 const AFTER_LONG_HELP: &str = "\
-KEYS (press ? in the reviewer)
+KEYS (press F1 or ? in the reviewer for all of them)
   j k / arrows   move line              ctrl-d ctrl-u  half page
   n N            next / prev hunk       J K / -> <-    next / prev file
   a r            accept / reject hunk   A R            accept / reject file
@@ -78,6 +78,7 @@ KEYS (press ? in the reviewer)
   e              edit this line in $EDITOR, then reload
   t              cycle theme
   w              write                  q              quit without writing
+  F1 ?           every key              mouse          click to go, wheel to scroll
 
 EXAMPLES
   revu                           review uncommitted changes and new files
@@ -86,6 +87,7 @@ EXAMPLES
   revu --since-review            review only what changed since the last review
   revu --fresh                   drop the saved draft and start over
   revu --watch                   reload by itself while the agent edits
+  revu pr 42                     review GitHub pull request #42 locally
   revu --staged                  review what's staged (review-only)
   revu -- HEAD~1                 any git diff arguments (review-only)
   revu list --json               agents: hunks with their ids
@@ -97,6 +99,8 @@ EXAMPLES
   revu export                    post the review on the GitHub pull request
   revu clean --dry-run           what old backups and reviews would go
   revu status                    pending changes and review state
+  revu check                     pre-commit hook: fail on staged changes not accepted
+  revu mcp                       serve the agent commands as MCP tools
   revu history                   every review, and which files changed since
   revu feedback --id 1797002733  read an earlier review
 
