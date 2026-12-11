@@ -282,12 +282,17 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Post the last review on its GitHub pull request (needs the `gh` CLI)
+    /// Post the last review on its GitHub pull request
     ///
     /// The overall note becomes the review's body and every line comment an
     /// inline comment (rejected hunks are flagged). Comments land on the lines
     /// of the pull request's diff, so export a branch review of committed work:
     /// `revu --base main`, write, commit, push, then `revu export`.
+    ///
+    /// The repository comes from the GitHub remote. revu posts with the `gh` CLI
+    /// when it is installed and signed in, else with curl and a token from
+    /// GH_TOKEN or GITHUB_TOKEN. With neither, it saves the request in
+    /// .revu/github-review.json and prints the command to post it.
     #[command(after_long_help = "Examples:\n  revu export\n  revu export --pr 12\n  revu export --dry-run")]
     Export {
         /// Pull request number (default: the open one for the current branch)

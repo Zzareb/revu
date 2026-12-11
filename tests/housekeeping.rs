@@ -108,3 +108,31 @@ fn clean_keeps_the_newest_reviews_and_drops_old_backups() {
     assert!(!d.join("history/1000000000.md").exists());
     assert_eq!(revu(root, &["feedback"]).0, 0, "the open review stays");
 }
+
+#[test]
+fn export_without_gh_or_token_saves_the_review_and_explains() {
+    let tmp = branch_repo();
+    let root = tmp.path();
+    branch_review(root);
+    git(root, &["remote", "add", "origin", "git@github.com:someone/shop.git"]);
+    // Only git on PATH: no gh, no curl token.
+    let git_bin =
+        String::from_utf8(Command::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
+    let dir = Path::new(git_bin.trim()).parent().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(dir.join("git"), bin.path().join("git")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_revu"))
+        .current_dir(root)
+        .args(["export", "--pr", "7"])
+        .env("PATH", bin.path())
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("gh api repos/someone/shop/pulls/7/reviews --input .revu/github-review.json"), "{err}");
+    let saved: Value =
+        serde_json::from_str(&fs::read_to_string(root.join(".revu/github-review.json")).unwrap()).unwrap();
+    assert_eq!(saved["event"], "COMMENT");
+}
