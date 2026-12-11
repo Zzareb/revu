@@ -2,6 +2,12 @@
 
 ## 0.5.0
 
+### Security
+- Changes under review can no longer hide themselves: `.revu.toml` is read as committed in the base of the review,
+  not from the working tree, and `.revu.toml` and `.gitattributes` are never ignored nor accepted in advance.
+- Text files marked binary by `.gitattributes` (`-diff`) are shown as text, and textconv filters are not run.
+- Large new files (over 512 KB) show their first 2,000 lines instead of nothing.
+
 ### Added
 - `revu undo`: puts back the files of the last accept, reject or write, in the working tree and the index. Refuses
   when they were edited since unless `--force` (their content is copied to `.revu/trash/` first). `--list` shows
@@ -29,6 +35,10 @@
 - `revu clean`: deletes old backups, trash, undo data and reviews (`--keep`, `--days`, `--dry-run`).
 
 ### Fixed
+- The reviewer no longer hangs (and fills memory) on terminals narrower than about 22 columns; under 60 columns it
+  shows the file list or the diff, whichever has the focus.
+- A git repository nested in the working tree is shown as such and left alone, instead of "new empty file".
+- Symbolic links are labelled as such.
 - `-U0`: accepting and rejecting zero-context hunks failed (`git apply` needs `--unidiff-zero`).
 - `revu feedback --done` could close a review written while the agent worked on an earlier one. `revu feedback` now
   prints the review id; `--done <id>` closes only that review, and `--done` without an id refuses a review that

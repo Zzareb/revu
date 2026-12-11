@@ -140,12 +140,21 @@ pub fn render(f: &mut Frame, app: &mut App) {
     f.render_widget(Block::new().style(Style::new().bg(pal.bg).fg(pal.fg)), area);
     let [top, main, bottom] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1)]).areas(area);
-    let list_w = (area.width / 4).clamp(22, 42);
-    let [left, right] = Layout::horizontal([Constraint::Length(list_w), Constraint::Min(20)]).areas(main);
+    // Narrow terminals show the file list or the diff, whichever has the focus.
+    let list_w = match (area.width < 60, app.focus == Focus::Files) {
+        (false, _) => (area.width / 4).clamp(22, 42),
+        (true, true) => area.width,
+        (true, false) => 0,
+    };
+    let [left, right] = Layout::horizontal([Constraint::Length(list_w), Constraint::Min(0)]).areas(main);
 
     top_bar(f, app, pal, top);
-    file_list(f, app, pal, left);
-    diff_view(f, app, pal, right);
+    if left.width > 0 {
+        file_list(f, app, pal, left);
+    }
+    if right.width > 0 {
+        diff_view(f, app, pal, right);
+    }
     bottom_bar(f, app, pal, bottom);
     if app.mode == Mode::Help {
         help(f, pal, area);
@@ -203,7 +212,7 @@ fn file_list(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
                 FileStatus::Pending => (pal.icons.todo, pal.dim),
             };
             let counts = if file.kind == FileKind::Binary || file.hunks[0].synthetic {
-                format!(" {}", file.kind.label())
+                format!(" {}", file.label())
             } else {
                 format!(" +{} -{}", file.adds, file.dels)
             };
@@ -322,6 +331,8 @@ fn code_line(
         Style::new().fg(pal.dim).bg(pal.bg)
     };
     let lead = gutter.width() + 2;
+    // Leave room for text after the gutter, or wrapping never makes progress (the overflow is clipped).
+    let width = width.max(lead + 8);
     let mut lines = Vec::new();
     let mut out = vec![
         Span::styled(gutter.clone(), gstyle),
@@ -459,7 +470,7 @@ fn diff_view(f: &mut Frame, app: &mut App, pal: Palette, area: Rect) {
     let title = Line::from(vec![
         Span::raw(" "),
         Span::styled(file.path.clone(), Style::new().fg(pal.fg).add_modifier(Modifier::BOLD)),
-        Span::styled(format!("  {} ", file.kind.label()), Style::new().fg(pal.dim)),
+        Span::styled(format!("  {} ", file.label()), Style::new().fg(pal.dim)),
     ]);
     let border = if app.focus == Focus::Diff { pal.accent } else { pal.dim };
     let block = Block::bordered().title(title).border_style(Style::new().fg(border));

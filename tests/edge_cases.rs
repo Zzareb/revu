@@ -251,3 +251,52 @@ fn a_failed_reject_leaves_accepted_hunks_of_the_file_unstaged() {
     assert_eq!(out.staged, 0);
     assert_eq!(git(root, &["diff", "--cached"]), "");
 }
+
+#[test]
+fn nested_repos_symlinks_and_large_files_are_shown_for_what_they_are() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let run = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    run(root, &["init", "-q"]);
+    run(root, &["config", "user.email", "t@example.com"]);
+    run(root, &["config", "user.name", "t"]);
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    run(root, &["add", "."]);
+    run(root, &["commit", "-qm", "init"]);
+    let sub = root.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    run(&sub, &["init", "-q"]);
+    std::fs::write(sub.join("y"), "y\n").unwrap();
+    run(&sub, &["add", "."]);
+    run(&sub, &["-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "i"]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/passwd", root.join("link")).unwrap();
+    let big: String = (0..40_000).map(|i| format!("echo line {i}\n")).collect();
+    std::fs::write(root.join("big.sh"), big).unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_revu");
+    let out = std::process::Command::new(bin).current_dir(root).args(["list", "--json"]).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hunks = v["hunks"].as_array().unwrap();
+    let find = |f: &str| hunks.iter().find(|h| h["file"] == f).unwrap_or_else(|| panic!("{f}: {hunks:?}")).clone();
+    assert!(find("sub/").to_string().contains("nested git repository"));
+    #[cfg(unix)]
+    assert!(find("link")["kind"].as_str().unwrap().contains("symlink"));
+    assert!(find("big.sh").to_string().contains("first 2000 lines shown"));
+
+    let out = std::process::Command::new(bin).current_dir(root).args(["show", "--file", "big.sh"]).output().unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        shown.contains("echo line 1999") && !shown.contains("echo line 2000\n"),
+        "{}",
+        &shown[..300.min(shown.len())]
+    );
+
+    // Neither accepted nor rejected: the nested repository stays as it is.
+    let out = std::process::Command::new(bin).current_dir(root).args(["reject", "--file", "sub/"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(sub.join(".git").exists() && sub.join("y").exists());
+}
