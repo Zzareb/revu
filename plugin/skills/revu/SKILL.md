@@ -27,7 +27,11 @@ When the user says they reviewed your changes (or asks you to check the review):
    - In a **branch review** (the review says so), accepted hunks were left as
      they are and the reverts of rejected hunks are **staged**: keep them.
 3. Address every item: the overall note, each rejected change (follow the
-   reviewer's notes), and each comment on kept changes.
+   reviewer's notes), and each comment on kept changes. Items are numbered;
+   after each one, tell the person what you did with
+   `revu reply <number> "what you changed, or why not"`. They read the
+   answers in the reviewer. A rejected change marked **(some lines)** had only
+   the lines shown as changes in its diff reverted; the rest was kept.
 4. Leave your new edits **unstaged**, so the person reviews exactly them next.
 5. Run `revu feedback --done <id>` with the id from step 1 to close the review,
    then summarize what you did per item and suggest the person runs `revu` again.
@@ -50,6 +54,8 @@ revu reject <id>...       # revert them         (also: --file PATH, --all)
   rejected. Use the same `-U` value for `list` and `accept`/`reject`.
 - `reject` is destructive for that hunk, but revu saves the full original diff
   to `.revu/backup-<time>.patch` and moves rejected new files to `.revu/trash/`.
+  `revu undo` puts back the files of the last accept, reject or write (only
+  when the user asks).
 - Exit codes: 0 ok, 1 error, 2 unknown or ambiguous id, 3 no open review,
   4 `feedback --done` refused (the open review is not the one you read).
 
@@ -74,5 +80,8 @@ its files changed since. `revu feedback --id <id>` prints an earlier review;
 `revu feedback --reopen <id>` makes it the open review again, only when the
 user asks. `--since-review` on any command limits it to what changed since the
 last review was written.
+
+Files matched by `ignore` in `.revu.toml` never show up and are never
+changed; `--no-ignore` shows them.
 
 Never run plain `revu` without a subcommand: it opens the interactive UI, which is for the person.

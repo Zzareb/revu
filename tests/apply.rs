@@ -67,7 +67,7 @@ fn stages_accepted_reverts_rejected_and_writes_feedback() {
     assert!(fs::read_dir(root.join(".revu/trash")).unwrap().count() == 1);
 
     let fb = fs::read_to_string(&out.feedback).unwrap();
-    assert!(fb.contains("## Overall note\n\nRun the tests next time."));
+    assert!(fb.contains("## 1. Overall note\n\nRun the tests next time."));
     assert!(fb.contains("`a.txt` — lines 26–") && fb.contains("**Reviewer:** don't add this line"));
     assert!(fb.contains("- L2 `line TWO` — nice rename"));
     assert!(fb.contains("+added"));

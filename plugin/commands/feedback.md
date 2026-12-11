@@ -1,7 +1,7 @@
 ---
 description: Act on the code review you wrote in revu
 argument-hint: "[extra instructions]"
-allowed-tools: Read, Edit, Write, Glob, Grep, Bash(revu feedback:*), Bash(revu status:*), Bash(revu list:*), Bash(revu show:*), Bash(git diff:*), Bash(git status:*)
+allowed-tools: Read, Edit, Write, Glob, Grep, Bash(revu feedback:*), Bash(revu reply:*), Bash(revu status:*), Bash(revu list:*), Bash(revu show:*), Bash(git diff:*), Bash(git status:*)
 ---
 
 The user reviewed your changes in **revu**, a terminal diff reviewer, and left feedback for you.
@@ -21,7 +21,8 @@ The user reviewed your changes in **revu**, a terminal diff reviewer, and left f
      asks.
 3. Address every item, in order: the overall note, each rejected change (follow the reviewer's
    notes, or drop the change if they gave no reason and it is not needed), and each comment on
-   kept changes. Read the surrounding code before editing.
+   kept changes. Read the surrounding code before editing. After each item, answer it with
+   `revu reply <number> "what you did"`: the user reads these in the reviewer.
 4. Leave your new edits **unstaged**, so the user can review exactly them with `revu` again.
 5. Run `revu feedback --done <id>` with that id to close the review. Exit code 4 means the user
    wrote a newer review meanwhile: run `revu feedback` again and address it as well.
