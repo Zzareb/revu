@@ -29,6 +29,11 @@
 - Search with `/` (Enter again finds the next match); in the file list, `/` filters files and `h` hides the ones
   already decided.
 - Side-by-side view: `s` shows the old and new lines next to each other.
+- `revu annotate <id> "why"`: the agent explains a hunk; the note shows above it in the reviewer, in `revu show` and
+  in `revu list` (`note` in JSON), until the hunk's lines change.
+- Edited lines show what changed in them: the differing part of a removed line and of the added line that replaces
+  it gets a stronger background, in both views.
+- `e` opens the file at the cursor's line in `$VISUAL` / `$EDITOR`, then reloads the review.
 - Your own themes: `.tmTheme` files in `~/.config/revu/themes/` are listed, cycled with `t` and picked by name;
   `--theme` also takes a path to one.
 - `[colors]` in the config overrides the interface colors (`background = "terminal"` keeps the terminal's own), and

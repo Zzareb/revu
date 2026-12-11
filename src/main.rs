@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use ratatui::crossterm::execute;
@@ -72,6 +72,7 @@ KEYS (press ? in the reviewer)
   C              overall note           i              the agent's replies
   /              search (file list: filter)  s         side by side
   h              hide decided files     L              reload from disk
+  e              edit this line in $EDITOR, then reload
   t              cycle theme
   w              write                  q              quit without writing
 
@@ -400,6 +401,27 @@ impl Cmd {
     }
 }
 
+/// Run `$VISUAL` or `$EDITOR` (vi by default) on `path` at `line`, and wait for it.
+fn open_editor(root: &std::path::Path, path: &str, line: u32) -> Result<()> {
+    let editor = ["VISUAL", "EDITOR"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| "vi".into());
+    let mut parts = editor.split_whitespace();
+    let program = parts.next().unwrap_or("vi");
+    let status = std::process::Command::new(program)
+        .args(parts)
+        .arg(format!("+{line}"))
+        .arg(path)
+        .current_dir(root)
+        .status()
+        .with_context(|| format!("running {program} (set $EDITOR)"))?;
+    if !status.success() {
+        bail!("{program} exited with {status}");
+    }
+    Ok(())
+}
+
 fn main() {
     let code = match run() {
         Ok(c) => c,
@@ -629,6 +651,18 @@ fn tui(
                 match event::read()? {
                     Event::Key(k) if k.kind == KeyEventKind::Press => match app.handle_key(k) {
                         Some(Exit::Reload) => reload = true,
+                        Some(Exit::Edit(path, line)) => {
+                            ratatui::restore();
+                            let res = open_editor(&app.root, &path, line);
+                            terminal = ratatui::init();
+                            let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+                            terminal.clear()?;
+                            match res {
+                                Err(e) => app.message = Some(format!("Editor: {e:#}")),
+                                // Show the edit: reload unless the review cannot be.
+                                Ok(()) => reload = can_reload,
+                            }
+                        }
                         Some(exit) => return Ok(exit),
                         None => {}
                     },
@@ -707,7 +741,7 @@ fn tui(
             }
             Ok(0)
         }
-        Exit::Reload => unreachable!("handled in the loop"),
+        Exit::Reload | Exit::Edit(..) => unreachable!("handled in the loop"),
         Exit::Write => {
             let out = apply::write(&app.root, &app.review, can_apply)?;
             // Keep the decisions that could not be applied, so the next `revu` offers them again.

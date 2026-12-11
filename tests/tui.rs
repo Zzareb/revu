@@ -223,3 +223,17 @@ fn the_changed_part_of_an_edited_line_stands_out() {
     assert_ne!(buf[(six, row)].bg, buf[(col("timeout"), row)].bg, "{line}");
     assert_eq!(buf[(six + 1, row)].bg, buf[(col("timeout"), row)].bg);
 }
+
+#[test]
+fn e_opens_the_line_under_the_cursor_in_the_editor() {
+    use revu::app::Exit;
+    let d = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -10,3 +10,3 @@\n a\n-b\n+c\n d\n";
+    let mut a = app(d);
+    let e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE);
+    assert_eq!(a.handle_key(e), Some(Exit::Edit("x.rs".into(), 10)), "on the hunk header");
+    key(&mut a, KeyCode::Char('j'));
+    key(&mut a, KeyCode::Char('j'));
+    assert_eq!(a.handle_key(e), Some(Exit::Edit("x.rs".into(), 10)), "a removed line: the line before it");
+    key(&mut a, KeyCode::Char('j'));
+    assert_eq!(a.handle_key(e), Some(Exit::Edit("x.rs".into(), 11)));
+}
