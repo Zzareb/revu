@@ -3,7 +3,7 @@
 use crate::diff::{FileDiff, LineKind};
 use anyhow::{bail, Result};
 use ratatui::style::Color;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
@@ -35,6 +35,17 @@ pub struct Highlighter {
     ss: SyntaxSet,
     themes: ThemeSet,
     name: String,
+    /// Themes loaded from `.tmTheme` files, in the order `t` cycles them.
+    custom: Vec<String>,
+}
+
+/// Where your own `.tmTheme` files go: `~/.config/revu/themes`.
+pub fn themes_dir() -> Option<PathBuf> {
+    crate::config::user_dir().map(|d| d.join("themes"))
+}
+
+fn is_tmtheme(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("tmTheme"))
 }
 
 pub fn rgb(c: syntect::highlighting::Color) -> Color {
@@ -47,19 +58,75 @@ pub fn display_text(s: &str) -> String {
 }
 
 impl Highlighter {
+    /// Bundled themes plus the `.tmTheme` files in [`themes_dir`]; `theme` is a name or a file path.
     pub fn new(theme: &str) -> Result<Self> {
+        Self::with_themes_dir(theme, themes_dir().as_deref())
+    }
+
+    pub fn with_themes_dir(theme: &str, dir: Option<&Path>) -> Result<Self> {
         let themes: ThemeSet = two_face::theme::extra().into();
-        let mut h = Highlighter { ss: two_face::syntax::extra_newlines(), themes, name: String::new() };
+        let mut h =
+            Highlighter { ss: two_face::syntax::extra_newlines(), themes, name: String::new(), custom: Vec::new() };
+        if let Some(dir) = dir {
+            h.load_dir(dir);
+        }
         h.set_theme(theme)?;
         Ok(h)
     }
 
-    pub fn theme_names() -> Vec<String> {
-        let ts: ThemeSet = two_face::theme::extra().into();
-        ts.themes.keys().filter(|k| !UNSUPPORTED.contains(&k.as_str())).cloned().collect()
+    /// Loads every `.tmTheme` in `dir`, named after the file. Broken files are skipped
+    /// (`revu --list-themes` reports them).
+    fn load_dir(&mut self, dir: &Path) -> Vec<String> {
+        let mut errors = Vec::new();
+        let Ok(entries) = std::fs::read_dir(dir) else { return errors };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| is_tmtheme(p)).collect();
+        paths.sort();
+        for p in paths {
+            if let Err(e) = self.load_file(&p) {
+                errors.push(format!("{}: {e:#}", p.display()));
+            }
+        }
+        errors
     }
 
+    /// Adds the theme in `path` under its file name, and returns that name.
+    fn load_file(&mut self, path: &Path) -> Result<String> {
+        let theme = ThemeSet::get_theme(path).map_err(|e| anyhow::anyhow!("not a valid .tmTheme: {e}"))?;
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        self.themes.themes.insert(name.clone(), theme);
+        if !self.custom.contains(&name) {
+            self.custom.push(name.clone());
+        }
+        Ok(name)
+    }
+
+    /// Every usable theme, your own (marked) after the bundled ones, then any file that failed to load.
+    pub fn theme_names() -> Vec<String> {
+        let mut h = Highlighter::with_themes_dir("OneHalfDark", None).expect("bundled theme");
+        let errors = themes_dir().map(|d| h.load_dir(&d)).unwrap_or_default();
+        let mut out: Vec<String> = h
+            .themes
+            .themes
+            .keys()
+            .filter(|k| !UNSUPPORTED.contains(&k.as_str()) && !h.custom.contains(k))
+            .cloned()
+            .collect();
+        out.extend(h.custom.iter().map(|n| format!("{n} (custom)")));
+        out.extend(errors.into_iter().map(|e| format!("! skipped {e}")));
+        out
+    }
+
+    /// Switches to a theme by name (any case), or loads a `.tmTheme` file given by path.
     pub fn set_theme(&mut self, name: &str) -> Result<()> {
+        if is_tmtheme(Path::new(name)) || name.contains('/') {
+            let path = match (name.strip_prefix("~/"), std::env::var_os("HOME")) {
+                (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+                _ => PathBuf::from(name),
+            };
+            let n = self.load_file(&path).map_err(|e| anyhow::anyhow!("theme file {name}: {e:#}"))?;
+            self.name = n;
+            return Ok(());
+        }
         let found =
             self.themes.themes.keys().find(|k| k.eq_ignore_ascii_case(name) && !UNSUPPORTED.contains(&k.as_str()));
         match found {
@@ -77,9 +144,11 @@ impl Highlighter {
         &self.themes.themes[&self.name]
     }
 
+    /// Next theme for `t`: the usual bundled ones, then your own.
     pub fn cycle(&mut self) {
-        let i = CYCLE.iter().position(|n| *n == self.name).map_or(0, |i| (i + 1) % CYCLE.len());
-        self.name = CYCLE[i].to_string();
+        let all: Vec<&str> = CYCLE.iter().copied().chain(self.custom.iter().map(String::as_str)).collect();
+        let i = all.iter().position(|n| *n == self.name).map_or(0, |i| (i + 1) % all.len());
+        self.name = all[i].to_string();
     }
 
     fn syntax_for(&self, path: &str) -> &SyntaxReference {

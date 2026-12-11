@@ -7,10 +7,16 @@
 //! context = 3                    # lines of context around changes (-U)
 //! ignore = ["Cargo.lock", "**/*.snap"]   # never shown, never changed by revu
 //! accept = ["package-lock.json"] # accepted in advance in the reviewer
+//! icons = "ascii"                # plain ASCII marks, for fonts without ✓ ✗ ◐
+//!
+//! [colors]                       # override the theme's interface colors
+//! background = "terminal"        # keep the terminal's own background
+//! accent = "#61afef"
 //! ```
 
 use anyhow::{Context, Result};
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use ratatui::style::Color;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -25,12 +31,93 @@ struct Raw {
     ignore: Vec<String>,
     #[serde(default)]
     accept: Vec<String>,
+    icons: Option<Icons>,
+    #[serde(default)]
+    colors: RawColors,
+}
+
+/// Marks used in the reviewer: Unicode (✓ ✗ ○ ◐) or plain ASCII (+ x - ~).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Icons {
+    #[default]
+    Unicode,
+    Ascii,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawColors {
+    background: Option<String>,
+    foreground: Option<String>,
+    dim: Option<String>,
+    accent: Option<String>,
+    added: Option<String>,
+    removed: Option<String>,
+    added_bg: Option<String>,
+    removed_bg: Option<String>,
+    cursor: Option<String>,
+    warning: Option<String>,
+}
+
+/// Interface colors that replace the ones derived from the theme. Unset ones follow the theme.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Colors {
+    pub background: Option<Color>,
+    pub foreground: Option<Color>,
+    pub dim: Option<Color>,
+    pub accent: Option<Color>,
+    pub added: Option<Color>,
+    pub removed: Option<Color>,
+    pub added_bg: Option<Color>,
+    pub removed_bg: Option<Color>,
+    pub cursor: Option<Color>,
+    pub warning: Option<Color>,
+}
+
+/// `"#rrggbb"`, `"#rgb"`, a color name (`red`, `lightblue`…), a 256-palette
+/// index (`"208"`), or `"terminal"` for the terminal's own color.
+pub fn parse_color(s: &str) -> Result<Color> {
+    let t = s.trim();
+    if ["terminal", "default", "reset", "none"].iter().any(|k| t.eq_ignore_ascii_case(k)) {
+        return Ok(Color::Reset);
+    }
+    if let Some(h) = t.strip_prefix('#').filter(|h| h.len() == 3 && h.chars().all(|c| c.is_ascii_hexdigit())) {
+        let d = |i: usize| u8::from_str_radix(&h[i..=i], 16).map(|v| v * 17).unwrap_or(0);
+        return Ok(Color::Rgb(d(0), d(1), d(2)));
+    }
+    t.parse::<Color>().map_err(|_| {
+        anyhow::anyhow!("bad color {s:?}: use \"#rrggbb\", a name like \"blue\", a number 0-255 or \"terminal\"")
+    })
+}
+
+impl RawColors {
+    /// Each field of `self`, else of `fallback`.
+    fn merge(self, fallback: RawColors) -> Result<Colors> {
+        let pick = |a: Option<String>, b: Option<String>, key: &str| -> Result<Option<Color>> {
+            a.or(b).map(|v| parse_color(&v).with_context(|| format!("[colors] {key}"))).transpose()
+        };
+        Ok(Colors {
+            background: pick(self.background, fallback.background, "background")?,
+            foreground: pick(self.foreground, fallback.foreground, "foreground")?,
+            dim: pick(self.dim, fallback.dim, "dim")?,
+            accent: pick(self.accent, fallback.accent, "accent")?,
+            added: pick(self.added, fallback.added, "added")?,
+            removed: pick(self.removed, fallback.removed, "removed")?,
+            added_bg: pick(self.added_bg, fallback.added_bg, "added_bg")?,
+            removed_bg: pick(self.removed_bg, fallback.removed_bg, "removed_bg")?,
+            cursor: pick(self.cursor, fallback.cursor, "cursor")?,
+            warning: pick(self.warning, fallback.warning, "warning")?,
+        })
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct Config {
     pub theme: Option<String>,
     pub context: Option<u32>,
+    pub icons: Icons,
+    pub colors: Colors,
     ignore: Option<GlobSet>,
     accept: Option<GlobSet>,
     /// Patterns as written, for messages.
@@ -38,12 +125,17 @@ pub struct Config {
     pub accept_patterns: Vec<String>,
 }
 
-fn user_file() -> Option<PathBuf> {
+/// `~/.config/revu` (or `$XDG_CONFIG_HOME/revu`).
+pub fn user_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("revu").join("config.toml"))
+    Some(base.join("revu"))
+}
+
+fn user_file() -> Option<PathBuf> {
+    user_dir().map(|d| d.join("config.toml"))
 }
 
 fn read(path: &Path) -> Result<Option<Raw>> {
@@ -80,6 +172,8 @@ impl Config {
         Ok(Config {
             theme: repo.theme.or(user.theme),
             context: repo.context.or(user.context),
+            icons: repo.icons.or(user.icons).unwrap_or_default(),
+            colors: repo.colors.merge(user.colors)?,
             ignore: globs(&ignore)?,
             accept: globs(&accept)?,
             ignore_patterns: ignore,
