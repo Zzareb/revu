@@ -184,3 +184,9 @@ fn plugin_skill_embeds_the_current_agent_guide() {
     assert!(skill.starts_with("---\nname: revu\n"));
     assert!(skill.ends_with(revu::cli::GUIDE), "plugin/skills/revu/SKILL.md is out of date with docs/agent-guide.md");
 }
+
+#[test]
+fn plugin_version_matches_the_crate() {
+    let plugin: Value = serde_json::from_str(include_str!("../plugin/.claude-plugin/plugin.json")).unwrap();
+    assert_eq!(plugin["version"], env!("CARGO_PKG_VERSION"), "bump plugin/.claude-plugin/plugin.json too");
+}
