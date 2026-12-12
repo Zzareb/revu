@@ -16,7 +16,7 @@
 
 use crate::diff::{FileDiff, LineKind};
 use crate::highlight::{self, Highlighter};
-use crate::ops::{self, Ctx};
+use crate::ops::{self, Ctx, Session};
 use anyhow::{bail, Context, Result};
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -48,6 +48,8 @@ pub struct Options {
     pub port: Option<u16>,
     pub allow_remote: bool,
     pub open: bool,
+    /// Discard the saved draft instead of resuming it.
+    pub fresh: bool,
     /// Color theme of the code (default: `theme` in the config, else OneHalfDark).
     pub theme: Option<String>,
 }
@@ -110,6 +112,9 @@ pub fn host_ok(host: &str, bound: SocketAddr) -> bool {
 
 struct Shared {
     ctx: Ctx,
+    session: Mutex<Session>,
+    /// Held while serving: no TUI on the same repository meanwhile.
+    _lock: ops::Lock,
     hl: Highlighter,
     addr: SocketAddr,
     token: String,
@@ -226,8 +231,11 @@ fn theme_json(hl: &Highlighter) -> Value {
             "selection": c(t.selection), "gutter": c(t.gutter_foreground), "line_highlight": c(t.line_highlight) })
 }
 
-/// Every hunk of one file: lines with their numbers, highlighted pieces and the changed part.
-fn hunks_json(f: &FileDiff, ids: &[String], notes: &ops::Notes, hl: &Highlighter) -> Value {
+/// Every hunk of file `fi`: lines with their numbers, highlighted pieces and the
+/// changed part, the agent's note, the decision and the comments.
+fn hunks_json(sess: &Session, fi: usize, notes: &ops::Notes, hl: &Highlighter) -> Value {
+    let f: &FileDiff = &sess.review.files[fi];
+    let ids = &sess.ids[fi];
     let spans = hl.file(f);
     let hunks: Vec<Value> = f
         .hunks
@@ -254,52 +262,204 @@ fn hunks_json(f: &FileDiff, ids: &[String], notes: &ops::Notes, hl: &Highlighter
                 })
                 .collect();
             let (added, removed) = ops::counts(f, hi);
-            json!({
+            let mut v = json!({
                 "id": ids[hi], "header": h.header, "synthetic": h.synthetic, "note": notes.get(&ids[hi]),
                 "added": added, "removed": removed, "lines": lines,
-            })
+            });
+            if let (Value::Object(m), Value::Object(st)) = (&mut v, sess.hunk_state(fi, hi)) {
+                m.extend(st);
+            }
+            v
         })
         .collect();
-    json!({ "path": f.path, "kind": f.label(), "whole_file": f.whole_file(), "hunks": hunks })
+    json!({ "index": fi, "path": f.path, "kind": f.label(), "whole_file": f.whole_file(),
+            "splittable": sess.review.splittable(fi), "hunks": hunks })
+}
+
+/// Work on the review in memory, then save the draft if it changed.
+async fn with_session(
+    s: &St,
+    f: impl FnOnce(&Shared, &mut Session) -> Result<Value, Failure> + Send + 'static,
+) -> Response {
+    blocking(s, move |s| {
+        let mut sess = s.session.lock().map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "failed", "".into()))?;
+        let v = f(s, &mut sess)?;
+        sess.save_draft(&s.ctx.root)?;
+        Ok(v)
+    })
+    .await
+}
+
+fn bad(msg: impl Into<String>) -> Failure {
+    Failure(StatusCode::BAD_REQUEST, "bad_request", msg.into())
+}
+
+/// The file of a hunk id, refusing a file that changed on disk since it was loaded.
+fn hunk_of(s: &Shared, sess: &Session, id: &str) -> Result<(usize, usize), Failure> {
+    let (f, h) = sess.find(id).map_err(|e| Failure(StatusCode::NOT_FOUND, "no_hunk", e))?;
+    let path = &sess.review.files[f].path;
+    if sess.review.stamps.iter().find(|st| &st.path == path).is_some_and(|st| crate::stamp::changed(&s.ctx.root, st)) {
+        return Err(Failure(
+            StatusCode::CONFLICT,
+            "stale",
+            format!("{path} changed since it was loaded: reload to see the new version"),
+        ));
+    }
+    Ok((f, h))
+}
+
+/// The file and the counts after a change to file `f`.
+fn changed_file(s: &Shared, sess: &Session, f: usize) -> Value {
+    json!({ "file": hunks_json(sess, f, &crate::notes::load(&s.ctx.root), &s.hl), "summary": sess.summary() })
 }
 
 /// The hunks of file `n` (its place in `/files`).
 async fn file_hunks(State(s): State<St>, Path(n): Path<usize>) -> Response {
-    blocking(&s, move |s| {
-        let files = s.ctx.files()?;
-        let Some(f) = files.get(n) else {
+    with_session(&s, move |s, sess| {
+        if n >= sess.review.files.len() {
             return Err(Failure(StatusCode::NOT_FOUND, "no_file", format!("no file {n}: reload the list")));
-        };
-        let ids = ops::hunk_ids(&files);
-        Ok(hunks_json(f, &ids[n], &crate::notes::load(&s.ctx.root), &s.hl))
+        }
+        Ok(hunks_json(sess, n, &crate::notes::load(&s.ctx.root), &s.hl))
     })
     .await
 }
 
 /// The repository, the base of a branch review and the state of the review.
 async fn review(State(s): State<St>) -> Response {
-    blocking(&s, |s| {
+    with_session(&s, |s, sess| {
         let ctx = &s.ctx;
-        let files = ctx.files()?;
         let conflicts = crate::diff::unmerged(&ctx.root)?;
-        let mut v = ops::status(&ctx.root, &files, ctx.base.as_ref(), &conflicts)?;
+        let mut v = ops::status(&ctx.root, &sess.review.files, ctx.base.as_ref(), &conflicts)?;
         v["repo"] = json!(ctx.root.file_name().map(|n| n.to_string_lossy().into_owned()));
         v["version"] = json!(env!("CARGO_PKG_VERSION"));
         v["theme"] = theme_json(&s.hl);
+        v["session"] = sess.summary();
+        v["restored"] = match sess.restored.take() {
+            Some(r) => json!({ "decisions": r.decisions, "comments": r.comments, "dropped": r.dropped }),
+            None => Value::Null,
+        };
+        v["pre_accepted"] = json!(sess.pre_accepted);
+        v["notice"] = json!(ctx.config.notice);
         Ok(v)
     })
     .await
 }
 
-/// The changed files with their counts.
+/// The changed files with their counts and status.
 async fn files(State(s): State<St>) -> Response {
-    blocking(&s, |s| {
-        let files = s.ctx.files()?;
-        let list: Vec<Value> = files
-            .iter()
-            .map(|f| json!({ "path": f.path, "kind": f.label(), "hunks": f.hunks.len(), "added": f.adds, "removed": f.dels }))
-            .collect();
-        Ok(json!({ "files": list }))
+    with_session(&s, |_, sess| Ok(sess.summary())).await
+}
+
+/// `{"decision": "accept"|"reject"|"pending", "lines": [from, to]?}` on one hunk.
+async fn decide(State(s): State<St>, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
+    with_session(&s, move |s, sess| {
+        let d = b["decision"]
+            .as_str()
+            .and_then(ops::parse_decision)
+            .ok_or_else(|| bad("decision: accept, reject or pending"))?;
+        let (f, h) = hunk_of(s, sess, &id)?;
+        let lines = match b["lines"].as_array().map(|a| a.iter().map(Value::as_u64).collect::<Vec<_>>()) {
+            None => None,
+            Some(v) => match v.as_slice() {
+                [Some(a), Some(z)] if (*a.max(z) as usize) < sess.review.files[f].hunks[h].lines.len() => {
+                    Some((*a as usize, *z as usize))
+                }
+                _ => return Err(bad("lines: [first, last], indexes of lines in the hunk")),
+            },
+        };
+        sess.decide(f, h, d, lines);
+        Ok(changed_file(s, sess, f))
+    })
+    .await
+}
+
+/// `{"scope": "file"|"rest"|"rest_of_review", "file": n, "decision": ...}`: many hunks at once.
+/// `file` decides every hunk of the file; `rest` the pending hunks of the file without a
+/// comment; `rest_of_review` those of every file.
+async fn decide_many(State(s): State<St>, Json(b): Json<Value>) -> Response {
+    with_session(&s, move |s, sess| {
+        let d = b["decision"]
+            .as_str()
+            .and_then(ops::parse_decision)
+            .ok_or_else(|| bad("decision: accept, reject or pending"))?;
+        let n = sess.review.files.len();
+        let file = b["file"].as_u64().map(|f| f as usize).filter(|f| *f < n);
+        match (b["scope"].as_str(), file) {
+            (Some("file"), Some(f)) => {
+                sess.checkpoint();
+                sess.review.decide_file(f, d);
+            }
+            (Some("rest"), Some(f)) => {
+                sess.checkpoint();
+                sess.review.decide_rest(f, d);
+            }
+            (Some("rest_of_review"), _) => {
+                sess.checkpoint();
+                (0..n).for_each(|f| {
+                    sess.review.decide_rest(f, d);
+                });
+            }
+            _ => return Err(bad("scope: file or rest (with file), or rest_of_review")),
+        }
+        Ok(match file {
+            Some(f) => changed_file(s, sess, f),
+            None => json!({ "summary": sess.summary() }),
+        })
+    })
+    .await
+}
+
+/// `{"text": ..., "line": n?, "start": n?}`: the comment on a hunk, a line or lines `start..=line`.
+/// Empty text removes it.
+async fn comment(State(s): State<St>, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
+    with_session(&s, move |s, sess| {
+        let text = b["text"].as_str().ok_or_else(|| bad("text is required"))?;
+        let (f, h) = sess.find(&id).map_err(|e| Failure(StatusCode::NOT_FOUND, "no_hunk", e))?;
+        let len = sess.review.files[f].hunks[h].lines.len();
+        let idx = |k: &str| b[k].as_u64().map(|x| x as usize);
+        if idx("line").is_some_and(|l| l >= len) || idx("start").is_some_and(|l| l >= len) {
+            return Err(bad("line out of range"));
+        }
+        sess.comment(f, h, idx("line"), idx("start"), text);
+        Ok(changed_file(s, sess, f))
+    })
+    .await
+}
+
+/// `{"text": ...}`: the overall note for the agent.
+async fn note(State(s): State<St>, Json(b): Json<Value>) -> Response {
+    with_session(&s, move |_, sess| {
+        let text = b["text"].as_str().ok_or_else(|| bad("text is required"))?;
+        sess.checkpoint();
+        sess.review.note = text.trim().to_string();
+        Ok(json!({ "summary": sess.summary() }))
+    })
+    .await
+}
+
+/// Take back the last decision, comment or note.
+async fn undo(State(s): State<St>) -> Response {
+    with_session(&s, |_, sess| Ok(json!({ "undone": sess.undo(), "summary": sess.summary() }))).await
+}
+
+/// Load the changes again, keeping the decisions of hunks that are still there.
+async fn reload(State(s): State<St>) -> Response {
+    with_session(&s, |s, sess| {
+        let r = sess.reload(&s.ctx)?;
+        Ok(json!({ "kept": r.decisions + r.comments, "dropped": r.dropped, "summary": sess.summary() }))
+    })
+    .await
+}
+
+/// Apply the review and record it for the agent, then start again on what is left.
+async fn submit(State(s): State<St>) -> Response {
+    with_session(&s, |s, sess| {
+        let out = sess.submit(&s.ctx.root)?;
+        sess.reload(&s.ctx)?;
+        if let Some(d) = crate::draft::load(&s.ctx.root).filter(|d| d.scope == sess.scope) {
+            crate::draft::restore(&mut sess.review, &sess.ids, &d);
+        }
+        Ok(json!({ "result": out, "summary": sess.summary() }))
     })
     .await
 }
@@ -317,6 +477,13 @@ fn router(s: St) -> Router {
         .route("/api/v1/review", get(review))
         .route("/api/v1/files", get(files))
         .route("/api/v1/files/{n}/hunks", get(file_hunks))
+        .route("/api/v1/hunks/{id}/decision", axum::routing::put(decide))
+        .route("/api/v1/hunks/{id}/comment", axum::routing::put(comment))
+        .route("/api/v1/decisions", post(decide_many))
+        .route("/api/v1/note", axum::routing::put(note))
+        .route("/api/v1/undo", post(undo))
+        .route("/api/v1/reload", post(reload))
+        .route("/api/v1/submit", post(submit))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "no such page") })
         .layer(middleware::from_fn_with_state(s.clone(), guard))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
@@ -342,8 +509,17 @@ pub fn serve(ctx: Ctx, opts: Options) -> Result<i32> {
     let addr = listener.local_addr()?;
     let code = token()?;
     let hl = Highlighter::new(opts.theme.as_deref().or(ctx.config.theme.as_deref()).unwrap_or("OneHalfDark"))?;
-    let s =
-        Arc::new(Shared { ctx, hl, addr, token: token()?, launch: Mutex::new(Some((code.clone(), Instant::now()))) });
+    let lock = ops::Lock::take(&ctx.root, "revu web")?;
+    let session = Session::open(&ctx, opts.fresh)?;
+    if session.review.files.is_empty() {
+        match &ctx.base {
+            Some(b) => println!("revu: no changes on {} since {}.", b.branch, b.name),
+            None => println!("revu: no changes to review."),
+        }
+        return Ok(0);
+    }
+    let launch = Mutex::new(Some((code.clone(), Instant::now())));
+    let s = Arc::new(Shared { ctx, session: Mutex::new(session), _lock: lock, hl, addr, token: token()?, launch });
     let shown = match addr.ip() {
         ip if ip.is_unspecified() => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port()),
         _ => addr,

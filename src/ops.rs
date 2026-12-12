@@ -476,3 +476,275 @@ pub fn status(root: &Path, files: &[FileDiff], base: Option<&Base>, conflicts: &
         "review": review_json(root, st.as_ref(), live, false)?,
     }))
 }
+
+/// The key under which an interactive review keeps its draft: a draft only
+/// comes back in a review of the same changes (base, git arguments, context).
+pub fn draft_scope(base: Option<&Base>, git_args: &[String], context: u32, untracked: bool, staged: bool) -> String {
+    format!("base={} args={git_args:?} U={context} untracked={untracked}", base.map_or("-", |b| b.name.as_str()))
+        + if staged { " staged" } else { "" }
+}
+
+/// Only one interactive review (the TUI or `revu web`) per repository at a
+/// time: the second would overwrite the first one's draft and decisions.
+/// Removed when dropped; a lock left by a process that is gone is taken over.
+pub struct Lock(PathBuf);
+
+impl Lock {
+    pub fn take(root: &Path, what: &str) -> Result<Lock> {
+        let dir = state::ensure_dir(root)?;
+        let path = dir.join("session.lock");
+        for _ in 0..2 {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut f) => {
+                    use std::io::Write;
+                    writeln!(f, "{} {what}", std::process::id())?;
+                    return Ok(Lock(path));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let held = std::fs::read_to_string(&path).unwrap_or_default();
+                    let mut parts = held.split_whitespace();
+                    let pid = parts.next().unwrap_or_default().to_string();
+                    let by = parts.next().unwrap_or("revu").to_string();
+                    if pid.parse::<u32>().is_ok_and(alive) {
+                        anyhow::bail!(
+                            "another review is open in this repository ({by}, process {pid}). \
+                             Finish it first, or remove {} if that process is gone.",
+                            path.display()
+                        );
+                    }
+                    let _ = std::fs::remove_file(&path);
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        anyhow::bail!("could not take {}", path.display())
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Whether a process with this id runs.
+fn alive(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn decision_str(d: Decision) -> &'static str {
+    match d {
+        Decision::Pending => "pending",
+        Decision::Accept => "accept",
+        Decision::Reject => "reject",
+        Decision::Mixed => "mixed",
+    }
+}
+
+/// `accept`, `reject` or `pending`.
+pub fn parse_decision(s: &str) -> Option<Decision> {
+    match s {
+        "accept" => Some(Decision::Accept),
+        "reject" => Some(Decision::Reject),
+        "pending" => Some(Decision::Pending),
+        _ => None,
+    }
+}
+
+/// What can be undone in a session: decisions, comments and the note.
+#[derive(Clone)]
+struct Undo {
+    decisions: Vec<Vec<Decision>>,
+    lines: std::collections::BTreeMap<(usize, usize), Vec<Decision>>,
+    comments: std::collections::BTreeMap<crate::review::CommentKey, String>,
+    ranges: std::collections::BTreeMap<crate::review::CommentKey, usize>,
+    note: String,
+}
+
+/// An interactive review held in memory, as the TUI holds it: decisions and
+/// comments change nothing on disk until `submit`, and are kept as a draft
+/// (shared with the TUI) in between.
+pub struct Session {
+    pub review: Review,
+    pub ids: Vec<Vec<String>>,
+    pub scope: String,
+    /// What resuming the draft brought back, for the first page load.
+    pub restored: Option<crate::draft::Restored>,
+    /// Files `.revu.toml` accepted in advance.
+    pub pre_accepted: usize,
+    undo: Vec<Undo>,
+    saved: Option<crate::draft::Draft>,
+}
+
+impl Session {
+    /// Load the changes and resume the draft of the same scope, unless `fresh`.
+    pub fn open(ctx: &Ctx, fresh: bool) -> Result<Session> {
+        let files = ctx.files()?;
+        let scope = draft_scope(ctx.base.as_ref(), &[], ctx.context, ctx.untracked, false);
+        let ids = hunk_ids(&files);
+        let mut review = Review::new(files);
+        review.base = ctx.base.clone();
+        review.stamp(&ctx.root);
+        let pre: Vec<usize> =
+            (0..review.files.len()).filter(|&i| ctx.config.auto_accepted(&review.files[i].path)).collect();
+        pre.iter().for_each(|&i| review.decide_file(i, Decision::Accept));
+        let mut restored = None;
+        if fresh {
+            crate::draft::discard(&ctx.root);
+        } else if let Some(d) = crate::draft::load(&ctx.root).filter(|d| d.scope == scope) {
+            restored = Some(crate::draft::restore(&mut review, &ids, &d));
+        }
+        let saved = crate::draft::capture(&review, &ids, &scope);
+        Ok(Session { review, ids, scope, restored, pre_accepted: pre.len(), undo: Vec::new(), saved })
+    }
+
+    /// Load the changes again (the agent edited files), keeping the decisions
+    /// and comments of the hunks that are still there.
+    pub fn reload(&mut self, ctx: &Ctx) -> Result<crate::draft::Restored> {
+        let draft = crate::draft::capture(&self.review, &self.ids, &self.scope);
+        let files = ctx.files()?;
+        let ids = hunk_ids(&files);
+        let mut review = Review::new(files);
+        review.base = ctx.base.clone();
+        review.stamp(&ctx.root);
+        let r = draft.map(|d| crate::draft::restore(&mut review, &ids, &d)).unwrap_or_default();
+        self.review = review;
+        self.ids = ids;
+        self.undo.clear();
+        Ok(r)
+    }
+
+    /// (file, hunk) of a hunk id (a unique prefix of 4+ characters works).
+    pub fn find(&self, id: &str) -> std::result::Result<(usize, usize), String> {
+        let sel = Selection { ids: vec![id.to_string()], ..Default::default() };
+        resolve(&self.review.files, &self.ids, &sel).map(|p| p[0])
+    }
+
+    /// Remember the state before a change, for `undo`.
+    pub fn checkpoint(&mut self) {
+        let r = &self.review;
+        self.undo.push(Undo {
+            decisions: r.decisions.clone(),
+            lines: r.lines.clone(),
+            comments: r.comments.clone(),
+            ranges: r.ranges.clone(),
+            note: r.note.clone(),
+        });
+        if self.undo.len() > 200 {
+            self.undo.remove(0);
+        }
+    }
+
+    /// Take back the last change. False when there is none.
+    pub fn undo(&mut self) -> bool {
+        let Some(u) = self.undo.pop() else { return false };
+        let r = &mut self.review;
+        (r.decisions, r.lines, r.comments, r.ranges, r.note) = (u.decisions, u.lines, u.comments, u.ranges, u.note);
+        true
+    }
+
+    /// Decide a hunk, or lines `from..=to` of it.
+    pub fn decide(&mut self, f: usize, h: usize, d: Decision, lines: Option<(usize, usize)>) {
+        self.checkpoint();
+        match lines {
+            Some((from, to)) => self.review.decide_lines(f, h, from.min(to), from.max(to), d),
+            None => self.review.decide(f, h, d),
+        }
+    }
+
+    /// Set (or, with empty text, remove) the comment on a hunk or on lines `start..=line` of it.
+    pub fn comment(&mut self, f: usize, h: usize, line: Option<usize>, start: Option<usize>, text: &str) {
+        self.checkpoint();
+        let k = (f, h, line);
+        self.review.ranges.remove(&k);
+        if text.trim().is_empty() {
+            self.review.comments.remove(&k);
+        } else {
+            self.review.comments.insert(k, text.trim().to_string());
+            if let Some(s) = start.filter(|s| line.is_some_and(|l| *s < l)) {
+                self.review.ranges.insert(k, s);
+            }
+        }
+    }
+
+    /// Save the draft when it changed. Returns whether it wrote.
+    pub fn save_draft(&mut self, root: &Path) -> Result<bool> {
+        let now = crate::draft::capture(&self.review, &self.ids, &self.scope);
+        let same = match (&now, &self.saved) {
+            (Some(a), Some(b)) => a.decisions == b.decisions && a.comments == b.comments && a.note == b.note,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return Ok(false);
+        }
+        crate::draft::save(root, now.as_ref())?;
+        self.saved = now;
+        Ok(true)
+    }
+
+    /// Apply the review and record it as the open review, as the TUI does on `w`.
+    /// The decisions that could not be applied stay as a draft.
+    pub fn submit(&mut self, root: &Path) -> Result<Value> {
+        let out = apply::write(root, &self.review, true)?;
+        let failed = crate::draft::capture_failed(&self.review, &self.ids, &self.scope, &out.failed);
+        crate::draft::save(root, failed.as_ref())?;
+        self.saved = failed;
+        let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
+        Ok(json!({
+            "review": out.review.as_ref().map(|r| r.id.clone()),
+            "base": self.review.base.as_ref().map(|b| b.name.clone()),
+            "staged": out.staged,
+            "reverted": out.reverted,
+            "failed": out.failed,
+            "backup": out.backup.as_deref().map(rel),
+            "feedback": rel(&out.feedback),
+            "errors": out.errors,
+            "unstaged": out.unstaged,
+            "undo": out.undo,
+        }))
+    }
+
+    /// Counts and the status of every file.
+    pub fn summary(&self) -> Value {
+        let (a, r, p) = self.review.counts();
+        let files: Vec<Value> = self
+            .review
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let (fa, fr, fp) = self.review.counts_for(i);
+                let status = match self.review.file_status(i) {
+                    crate::review::FileStatus::Pending => "pending",
+                    crate::review::FileStatus::Accepted => "accepted",
+                    crate::review::FileStatus::Rejected => "rejected",
+                    crate::review::FileStatus::Mixed => "mixed",
+                };
+                json!({ "path": f.path, "kind": f.label(), "hunks": f.hunks.len(), "added": f.adds, "removed": f.dels,
+                        "status": status, "accepted": fa, "rejected": fr, "pending": fp })
+            })
+            .collect();
+        json!({ "accepted": a, "rejected": r, "pending": p, "note": self.review.note, "files": files,
+                "dirty": self.review.dirty(), "undo": !self.undo.is_empty() })
+    }
+
+    /// The decision and comments of hunk (f, h).
+    pub fn hunk_state(&self, f: usize, h: usize) -> Value {
+        let comments: Vec<Value> = self
+            .review
+            .comments
+            .range((f, h, None)..=(f, h, Some(usize::MAX)))
+            .map(|(k, text)| json!({ "line": k.2, "start": self.review.ranges.get(k), "text": text }))
+            .collect();
+        let lines = self.review.lines.get(&(f, h)).map(|ds| ds.iter().map(|d| decision_str(*d)).collect::<Vec<_>>());
+        json!({ "decision": decision_str(self.review.decisions[f][h]), "line_decisions": lines, "comments": comments })
+    }
+}
