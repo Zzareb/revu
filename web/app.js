@@ -296,6 +296,7 @@ function nextHunk(step) {
 
 /** The next pending hunk after the current one, in this file or the next ones. */
 async function nextPending() {
+  if (!state.data || !state.summary) return;
   const hs = state.data.hunks;
   for (let i = state.hunk + 1; i < hs.length; i++) if (hs[i].decision === "pending") return focusHunk(i);
   const files = state.summary.files;
@@ -317,24 +318,42 @@ async function nextPending() {
 /** Apply a change from the server: the file and the counts. */
 function update(out, scroll = false) {
   if (out.summary) setSummary(out.summary);
+  if (out.hunk && out.file_index === state.file && state.data?.hunks[out.hunk_index]?.id === out.hunk.id) {
+    // One hunk changed: redraw only it (a big file would take long to redraw whole).
+    const i = out.hunk_index;
+    state.data.hunks[i] = out.hunk;
+    $(`hunk-${i}`)?.replaceWith(hunkBlock(out.hunk, i));
+    return;
+  }
   if (out.file && out.file.index === state.file) {
     state.data = out.file;
     renderFile(scroll);
   }
 }
 
-async function guarded(fn) {
-  try {
-    await fn();
-  } catch (e) {
-    if (e.code === "stale") toast(`${e.message} (press L)`, true);
-    else toast(e.message, true);
-  }
+// Actions run one after another, each on the state the previous one left: keys
+// pressed while a request is on its way move on to the next hunk, not the same one.
+let queue = Promise.resolve();
+
+function guarded(fn) {
+  queue = queue.then(async () => {
+    try {
+      await fn();
+    } catch (e) {
+      if (e.code === "stale") toast(`${e.message} (press L)`, true);
+      else toast(e.message, true);
+    }
+  });
+  return queue;
 }
 
+/** Decide hunk `i`, or the current hunk when the action runs (null). */
 function decide(i, decision) {
   return guarded(async () => {
+    if (!state.data) return;
+    if (i === null) i = state.hunk;
     const h = hunkAt(i);
+    if (!h) return;
     const body = { decision };
     if (state.sel && state.sel.hunk === i) body.lines = [Math.min(state.sel.a, state.sel.b), Math.max(state.sel.a, state.sel.b)];
     const out = await api(`hunks/${h.id}/decision`, "PUT", body);
@@ -350,7 +369,8 @@ function decideMany(scope, decision) {
     const out = await api("decisions", "POST", { scope, decision, file: state.file });
     update(out);
     if (!out.file) await openFile(state.file, state.hunk);
-    toast(scope === "rest_of_review" ? "Decided the pending hunks without a comment in every file." : "Done.");
+    if (out.skipped?.length) toast(`Skipped ${out.skipped.join(", ")}: changed since loaded (press L).`, true);
+    else toast(scope === "rest_of_review" ? "Decided the pending hunks without a comment in every file." : "Done.");
   });
 }
 
@@ -367,7 +387,7 @@ function editComment(h, line, start, text) {
       const out = await api(`hunks/${h.id}/comment`, "PUT", { text: area.value, line, start });
       state.sel = null;
       update(out);
-      if (thenReject) await decide(i, "reject");
+      if (thenReject) decide(i, "reject"); // queued after this one (awaiting it here would wait forever)
     });
   };
   area.addEventListener("keydown", (e) => {
@@ -558,7 +578,7 @@ async function showReview(id) {
       await guarded(async () => {
         const out = await api(`reviews/${encodeURIComponent(id)}/reopen`, "POST", {});
         toast(`Review ${out.id} is open again (${out.status}): the agent reads it with revu feedback.`);
-        await showReview(id);
+        showReview(id); // queued after this one
       });
     };
     // replaceChildren would print null as text: drop the parts that are not there.
@@ -593,17 +613,31 @@ function cycleTheme() {
 
 /** Notice the agent's edits while the page is open, like revu --watch. */
 async function watch() {
+  const banner = $("changed");
+  const text = banner.textContent;
+  let fails = 0;
   for (;;) {
     try {
       const r = await api(state.fp ? `events?since=${encodeURIComponent(state.fp)}` : "events");
-      if (r.changed) $("changed").hidden = false;
+      if (fails) {
+        // Back after a network drop (a laptop that slept): hide the warning.
+        banner.textContent = text;
+        banner.hidden = !r.changed;
+        fails = 0;
+      }
+      if (r.changed) banner.hidden = false;
       state.fp = r.fingerprint;
     } catch (e) {
-      if (e instanceof ApiError) return;
-      // The server stopped: say so once and stop watching.
-      $("changed").hidden = false;
-      $("changed").textContent = "The revu server stopped. Run revu web again (your draft is kept).";
-      return;
+      if (e instanceof ApiError && e.code === "no_token") {
+        banner.hidden = false;
+        banner.textContent = "This page's session ended (revu web restarted?): open the new link.";
+        return;
+      }
+      // Not reachable: say so, and keep trying (slower and slower, up to 30 s).
+      fails++;
+      banner.hidden = false;
+      banner.textContent = "The revu server is not reachable. If it stopped, run revu web again (your draft is kept).";
+      await new Promise((ok) => setTimeout(ok, Math.min(30000, 1000 * 2 ** fails)));
     }
   }
 }
@@ -680,10 +714,10 @@ document.addEventListener("keydown", (e) => {
   else if (k === "K") openFile(state.file - 1);
   else if (k === "g") focusHunk(0);
   else if (k === "G") focusHunk(Infinity);
-  else if (k === ">") nextPending();
-  else if (k === "a" && state.data) decide(state.hunk, "accept");
-  else if (k === "r" && state.data) decide(state.hunk, "reject");
-  else if (k === "u" && state.data) decide(state.hunk, "pending");
+  else if (k === ">") guarded(nextPending);
+  else if (k === "a" && state.data) decide(null, "accept");
+  else if (k === "r" && state.data) decide(null, "reject");
+  else if (k === "u" && state.data) decide(null, "pending");
   else if (k === "A" && state.data) decideMany("file", "accept");
   else if (k === "R" && state.data) decideMany("file", "reject");
   else if (k === "c" && state.data) commentKey();
@@ -691,7 +725,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "z") undo();
   else if (k === "L") reload();
   else if (k === "w") confirmSubmit();
-  else if (k === "s") {
+  else if (k === "s" && state.data) {
     state.split = !state.split;
     store.setItem("revu-split", state.split ? "1" : "");
     renderFile();

@@ -169,7 +169,19 @@ pub fn ensure_dir(root: &Path) -> Result<PathBuf> {
 /// work does not make a review stale.
 pub fn fingerprint(root: &Path) -> Result<String> {
     let d = ensure_dir(root)?;
-    let tmp = d.join("fingerprint.index");
+    // A temp index of its own: the web watcher, the agent's commands and a submit
+    // can compute this at the same time, and git locks the index while adding.
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = d.join(format!("fingerprint-{}-{n}.index", std::process::id()));
+    struct Gone<'a>(&'a Path);
+    impl Drop for Gone<'_> {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0);
+            let _ = fs::remove_file(self.0.with_extension("index.lock"));
+        }
+    }
+    let _gone = Gone(&tmp);
     let real = git_out(root, &["rev-parse", "--git-path", "index"])?;
     let real = root.join(real.trim());
     // Starting from the real index lets git reuse its cached file stats.
@@ -188,9 +200,7 @@ pub fn fingerprint(root: &Path) -> Result<String> {
     run(&["add", "-A", "--", "."])?;
     // .revu is normally ignored via info/exclude; drop it in case it is not.
     run(&["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ".revu"])?;
-    let tree = run(&["write-tree"])?;
-    let _ = fs::remove_file(&tmp);
-    Ok(tree)
+    run(&["write-tree"])
 }
 
 /// Keep a review's snapshot from `git gc`: an unreferenced tree is pruned
