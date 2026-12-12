@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.5
 
 ### Added
 - `revu web`: **Preview** (`p`) opens the decisions so far in a new tab as a page for people: counts, the overall
