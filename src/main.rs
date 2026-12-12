@@ -101,6 +101,8 @@ EXAMPLES
   revu undo                      put back what the last write changed
   revu commit                    commit what is staged, message from the review
   revu export                    post the review on the GitHub pull request
+  revu export --format html      save the review as one HTML page to share
+  revu export --format json      the review as versioned JSON (--schema: its schema)
   revu clean --dry-run           what old backups and reviews would go
   revu status                    pending changes and review state
   revu check                     pre-commit hook: fail on staged changes not accepted
@@ -363,18 +365,27 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Post the last review on its GitHub pull request
+    /// Post the last review on its GitHub pull request, or save it as JSON or HTML
     ///
-    /// The overall note becomes the review's body and every line comment an
-    /// inline comment (rejected hunks are flagged). Comments land on the lines
-    /// of the pull request's diff, so export a branch review of committed work:
-    /// `revu --base main`, write, commit, push, then `revu export`.
+    /// By default (--format github) the overall note becomes the review's body
+    /// and every line comment an inline comment (rejected hunks are flagged).
+    /// Comments land on the lines of the pull request's diff, so export a branch
+    /// review of committed work: `revu --base main`, write, commit, push, then
+    /// `revu export`.
     ///
     /// The repository comes from the GitHub remote. revu posts with the `gh` CLI
     /// when it is installed and signed in, else with curl and a token from
     /// GH_TOKEN or GITHUB_TOKEN. With neither, it saves the request in
     /// .revu/github-review.json and prints the command to post it.
-    #[command(after_long_help = "Examples:\n  revu export\n  revu export --pr 12\n  revu export --dry-run")]
+    ///
+    /// --format json prints the review as a versioned JSON document for scripts
+    /// and agents (`revu export --schema` prints its JSON Schema). --format html
+    /// writes one self-contained page (no outside resources, light and dark) to
+    /// share or attach: to .revu/review-<id>.html, or to --output / stdout when
+    /// piped. Both take any review from `revu history` with --id.
+    #[command(after_long_help = "Examples:\n  revu export\n  revu export --pr 12\n  revu export --dry-run\n  \
+                                 revu export --format json > review.json\n  revu export --format html\n  \
+                                 revu export --format html --id 1797002733 -o review.html\n  revu export --schema")]
     Export {
         /// Pull request number (default: the open one for the current branch)
         #[arg(long, value_name = "N")]
@@ -382,6 +393,18 @@ enum Cmd {
         /// Print the request body, post nothing
         #[arg(long)]
         dry_run: bool,
+        /// github posts on the pull request; json and html save the review
+        #[arg(long, value_enum, default_value_t = ExportFormat::Github)]
+        format: ExportFormat,
+        /// The review to export (json and html; default: the latest)
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
+        /// Write to this file instead (json and html; `-` for stdout)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// Print the JSON Schema of --format json
+        #[arg(long, conflicts_with_all = ["pr", "dry_run", "format", "id", "output"])]
+        schema: bool,
     },
     /// Delete old backups, trash and undo data, and old reviews
     ///
@@ -421,6 +444,13 @@ enum Cmd {
     },
     /// Print instructions for coding agents (paste into AGENTS.md or CLAUDE.md)
     Guide,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum ExportFormat {
+    Github,
+    Json,
+    Html,
 }
 
 impl Cmd {
@@ -568,8 +598,42 @@ fn run() -> Result<i32> {
         Some(Cmd::History { json }) => cli::history(&root, *json),
         Some(Cmd::Undo { list, force, json }) => cli::undo(&root, *list, *force, *json),
         Some(Cmd::Commit { edit, dry_run }) => housekeeping::commit(&root, *edit, *dry_run),
-        Some(Cmd::Export { pr, dry_run }) => {
+        Some(Cmd::Export { schema: true, .. }) => {
+            print!("{}", revu::export::SCHEMA);
+            Ok(0)
+        }
+        Some(Cmd::Export { format: ExportFormat::Github, pr, dry_run, id, output, .. }) => {
+            if id.is_some() || output.is_some() {
+                bail!("--id and --output apply to --format json and html; github export posts the latest review");
+            }
             println!("{}", housekeeping::export_github(&root, *pr, *dry_run)?);
+            Ok(0)
+        }
+        Some(Cmd::Export { format, pr, dry_run, id, output, .. }) => {
+            if pr.is_some() || *dry_run {
+                bail!("--pr and --dry-run apply to --format github");
+            }
+            let doc = revu::export::document(&root, id.as_deref())?;
+            let (text, ext) = match format {
+                ExportFormat::Json => (revu::export::json(&doc), "json"),
+                _ => (revu::export::html(&doc), "html"),
+            };
+            let path = match output {
+                Some(p) if p.as_os_str() == "-" => None,
+                Some(p) => Some(p.clone()),
+                // A page printed on a terminal is of no use: save it.
+                None if ext == "html" && std::io::stdout().is_terminal() => {
+                    Some(state::ensure_dir(&root)?.join(format!("review-{}.html", doc.id)))
+                }
+                None => None,
+            };
+            match path {
+                Some(p) => {
+                    std::fs::write(&p, text).with_context(|| format!("writing {}", p.display()))?;
+                    eprintln!("revu: review {} exported to {}", doc.id, p.display());
+                }
+                None => print!("{text}"),
+            }
             Ok(0)
         }
         Some(Cmd::Clean { keep, days, dry_run }) => {
