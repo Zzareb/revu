@@ -37,6 +37,14 @@ pub enum Focus {
     Files,
 }
 
+/// Decisions, per-line decisions, comments and comment ranges, as `z` puts them back.
+pub type Snapshot = (
+    Vec<Vec<Decision>>,
+    std::collections::BTreeMap<(usize, usize), Vec<Decision>>,
+    std::collections::BTreeMap<CommentKey, String>,
+    std::collections::BTreeMap<CommentKey, usize>,
+);
+
 /// An item of the last review and the agent's answer to it, if any.
 pub type Reply = (String, Option<String>);
 
@@ -59,6 +67,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("ctrl-d ctrl-u", "half page down / up"),
             ("g G", "top / bottom of the file"),
             ("n N", "next / previous hunk"),
+            ("> < } {", "next / prev pending hunk, comment"),
             ("J K  → ←", "next / previous file"),
             ("Tab", "focus the file list (j k pick a file,"),
             ("", "Enter back to the diff)"),
@@ -73,6 +82,10 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("A R", "accept / reject the whole file"),
             ("", "(file list: a r whole file, A R U its"),
             ("", "whole directory)"),
+            ("ctrl-a ctrl-r", "accept / reject the rest: pending hunks"),
+            ("", "without a comment (file list: all listed"),
+            ("", "files; in a / search: matching hunks)"),
+            ("z", "undo the last decision or comment"),
             ("v", "select lines; then a r u decide only"),
             ("", "them and c comments on all of them"),
             ("Esc", "cancel the selection"),
@@ -85,6 +98,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("x", "delete the comment on the line"),
             ("C", "overall note for the agent"),
             ("Tab", "in an empty comment: next snippet"),
+            ("alt-Enter", "save and reject (hunk or selection)"),
             ("typing", "← → Home End, ctrl-w ctrl-u ctrl-k,"),
             ("", "Enter saves, Esc cancels"),
         ],
@@ -163,6 +177,8 @@ pub struct App {
     pub open_review: Option<String>,
     /// Start of a line selection (`v`): file, hunk, line.
     pub anchor: Option<(usize, usize, usize)>,
+    /// Decisions and comments before each change, for `z`.
+    pub undo: Vec<Snapshot>,
     /// First line of the comment being typed, when it covers a selection.
     pending_range: Option<usize>,
     /// The agent's answers to the last review: its id, then each item and its answer.
@@ -308,6 +324,7 @@ impl App {
             hide_decided: false,
             split: false,
             anchor: None,
+            undo: Vec::new(),
             pending_range: None,
             replies: None,
             help_scroll: 0,
@@ -584,6 +601,107 @@ impl App {
         self.advance(h);
     }
 
+    /// Decide the rest of the current file (pending hunks without a comment), then go on to the next pending hunk.
+    /// In the file list: the rest of every listed file (all of them, or those the filter keeps).
+    fn decide_rest(&mut self, d: Decision) {
+        self.anchor = None;
+        let files = if self.focus == Focus::Files { self.visible_files() } else { vec![self.file] };
+        let n: usize = files.iter().map(|&f| self.review.decide_rest(f, d)).sum();
+        let scope = if self.focus == Focus::Files { "in the listed files" } else { "in this file" };
+        self.report_bulk(n, d, scope);
+    }
+
+    /// Decide every pending, uncommented hunk with an added or removed line containing `needle`.
+    fn decide_matches(&mut self, needle: &str, d: Decision) {
+        let needle = needle.to_lowercase();
+        if needle.is_empty() {
+            self.message = Some("Type what to look for, then ctrl-a or ctrl-r.".into());
+            return;
+        }
+        self.search = needle.clone();
+        let hit = |h: &crate::diff::Hunk| {
+            h.lines.iter().any(|l| {
+                matches!(l.kind, crate::diff::LineKind::Add | crate::diff::LineKind::Del)
+                    && l.text.to_lowercase().contains(&needle)
+            })
+        };
+        let n: usize = (0..self.review.files.len()).map(|f| self.review.decide_rest_if(f, d, hit)).sum();
+        self.report_bulk(n, d, &format!("changing a line with {needle:?}"));
+    }
+
+    fn report_bulk(&mut self, n: usize, d: Decision, scope: &str) {
+        let what = if d == Decision::Accept { "accepted" } else { "rejected" };
+        if n == 0 {
+            self.message = Some(format!("No pending hunk without a comment {scope}."));
+            return;
+        }
+        self.message = None;
+        let last = self.review.files[self.file].hunks.len() - 1;
+        self.advance(last);
+        let next = if self.message.is_some() { " All hunks reviewed." } else { "" };
+        self.message = Some(format!("{n} hunk(s) {scope} {what}; commented and decided hunks kept (z undoes).{next}"));
+    }
+
+    /// alt-Enter in a comment: reject what it is on, the selected lines or else the whole hunk.
+    fn reject_commented(&mut self, (f, h, line): CommentKey, range: Option<usize>) {
+        match (range, line) {
+            (Some(from), Some(to)) if self.review.splittable(f) => {
+                self.review.decide_lines(f, h, from, to, Decision::Reject)
+            }
+            _ => self.review.decide(f, h, Decision::Reject),
+        }
+        if f == self.file {
+            self.advance(h);
+        }
+        let saved = self.message.take().map_or(String::new(), |m| format!(" {m}"));
+        self.message = Some(format!("Comment saved and change rejected.{saved}"));
+    }
+
+    /// The next (or previous) hunk, wrapping around, for which `want` holds.
+    fn jump_hunk(&mut self, forward: bool, what: &str, want: impl Fn(&Review, usize, usize) -> bool) {
+        let all: Vec<(usize, usize)> = (0..self.review.files.len())
+            .flat_map(|f| (0..self.review.files[f].hunks.len()).map(move |h| (f, h)))
+            .collect();
+        let here = all.iter().position(|&p| p == (self.file, self.current_hunk())).unwrap_or(0);
+        let n = all.len();
+        let found = (1..=n)
+            .map(|i| if forward { all[(here + i) % n] } else { all[(here + n * 2 - i) % n] })
+            .find(|&(f, h)| want(&self.review, f, h));
+        match found {
+            Some((f, h)) => self.goto_hunk(f, h),
+            None => self.message = Some(format!("No {what} hunk.")),
+        }
+    }
+
+    /// The next (or previous) comment, wrapping around.
+    fn jump_comment(&mut self, forward: bool) {
+        let keys: Vec<CommentKey> = self.review.comments.keys().copied().collect();
+        if keys.is_empty() {
+            self.message = Some("No comment yet.".into());
+            return;
+        }
+        let row = self.current_row();
+        let here = match row {
+            Row::Header(h) => (self.file, h, None),
+            Row::Line(h, l) => (self.file, h, Some(l)),
+        };
+        let k = if forward {
+            keys.iter().find(|&&k| k > here).unwrap_or(&keys[0])
+        } else {
+            keys.iter().rev().find(|&&k| k < here).unwrap_or(&keys[keys.len() - 1])
+        };
+        let (f, h, l) = *k;
+        if f != self.file {
+            self.goto_file(f);
+        }
+        let target = match l {
+            Some(l) => Row::Line(h, l),
+            None => Row::Header(h),
+        };
+        let i = self.rows(f).iter().position(|r| *r == target).unwrap_or(0);
+        self.set_cursor(i as isize);
+    }
+
     fn advance(&mut self, from_hunk: usize) {
         match self.review.next_pending(self.file, from_hunk) {
             Some((f, h)) => self.goto_hunk(f, h),
@@ -591,15 +709,48 @@ impl App {
         }
     }
 
+    fn snapshot(&self) -> Snapshot {
+        let r = &self.review;
+        (r.decisions.clone(), r.lines.clone(), r.comments.clone(), r.ranges.clone())
+    }
+
+    /// Handle a key; any change to decisions or comments can be undone with `z`.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Exit> {
+        if self.mode == Mode::Normal && key.code == KeyCode::Char('z') && key.modifiers.is_empty() {
+            self.message = Some(match self.undo.pop() {
+                Some((d, l, c, r)) => {
+                    (self.review.decisions, self.review.lines, self.review.comments, self.review.ranges) = (d, l, c, r);
+                    format!("Undone. {} more step(s) to undo.", self.undo.len())
+                }
+                None => "Nothing to undo.".into(),
+            });
+            return None;
+        }
+        let before = self.snapshot();
+        let exit = self.handle_key_inner(key);
+        if self.snapshot() != before {
+            self.undo.push(before);
+            if self.undo.len() > 200 {
+                self.undo.remove(0);
+            }
+        }
+        exit
+    }
+
+    fn handle_key_inner(&mut self, key: KeyEvent) -> Option<Exit> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         if ctrl && key.code == KeyCode::Char('c') {
             return Some(Exit::Quit);
         }
         match self.mode.clone() {
             Mode::Normal => return self.normal_key(key, ctrl),
             Mode::Comment(k) => {
+                let range = self.pending_range;
                 if let Some(text) = self.edit_input(key, ctrl) {
+                    if alt && key.code == KeyCode::Enter {
+                        self.reject_commented(k, range);
+                    }
                     self.review.ranges.remove(&k);
                     if text.trim().is_empty() {
                         self.review.comments.remove(&k);
@@ -621,6 +772,14 @@ impl App {
             }
             Mode::Help => self.help_key(key, ctrl),
             Mode::Replies => self.mode = Mode::Normal,
+            Mode::Search if ctrl && matches!(key.code, KeyCode::Char('a') | KeyCode::Char('r')) => {
+                let d = if key.code == KeyCode::Char('a') { Decision::Accept } else { Decision::Reject };
+                let t = if self.input.trim().is_empty() { self.search.clone() } else { self.input.trim().to_string() };
+                self.mode = Mode::Normal;
+                self.input.clear();
+                self.caret = 0;
+                self.decide_matches(&t, d);
+            }
             Mode::Search => {
                 if let Some(text) = self.edit_input(key, ctrl) {
                     let t = if text.trim().is_empty() { self.search.clone() } else { text.trim().to_string() };
@@ -862,6 +1021,10 @@ impl App {
 
     fn normal_key(&mut self, key: KeyEvent, ctrl: bool) -> Option<Exit> {
         self.message = None;
+        if ctrl && matches!(key.code, KeyCode::Char('a') | KeyCode::Char('r')) {
+            self.decide_rest(if key.code == KeyCode::Char('a') { Decision::Accept } else { Decision::Reject });
+            return None;
+        }
         if self.focus == Focus::Files {
             return self.files_key(key);
         }
@@ -897,6 +1060,10 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => self.set_cursor(c - 1),
             KeyCode::Char('g') | KeyCode::Home => self.set_cursor(0),
             KeyCode::Char('G') | KeyCode::End => self.set_cursor(isize::MAX / 2),
+            KeyCode::Char(c @ ('>' | '<')) => {
+                self.jump_hunk(c == '>', "pending", |r, f, h| r.decisions[f][h] == Decision::Pending)
+            }
+            KeyCode::Char(c @ ('}' | '{')) => self.jump_comment(c == '}'),
             KeyCode::Char('n') => self.next_hunk(true),
             KeyCode::Char('N') | KeyCode::Char('p') => self.next_hunk(false),
             KeyCode::Char('J') | KeyCode::Right | KeyCode::Char(']') => self.step_file(true),
