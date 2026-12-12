@@ -362,7 +362,8 @@ fn fingerprints_can_run_at_the_same_time() {
         })
         .collect();
     for t in threads {
-        assert!(t.join().unwrap().iter().all(|fp| *fp == first));
+        let got = t.join().unwrap();
+        assert!(got.iter().all(|fp| *fp == first), "{first} vs {got:?}");
     }
     let left: Vec<_> = fs::read_dir(root.join(".revu")).unwrap().flatten().map(|e| e.file_name()).collect();
     assert!(!left.iter().any(|n| n.to_string_lossy().starts_with("fingerprint")), "{left:?}");

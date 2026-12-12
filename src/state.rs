@@ -187,6 +187,12 @@ pub fn fingerprint(root: &Path) -> Result<String> {
     // Starting from the real index lets git reuse its cached file stats.
     if real.exists() {
         fs::copy(&real, &tmp)?;
+        // Keep the index's own mtime: git trusts a cached file stat only when the file
+        // is older than the index, and a fresh mtime here would hide an edit made in
+        // the same second as the last `git add` (same size: "racy git").
+        if let Ok(t) = fs::metadata(&real).and_then(|m| m.modified()) {
+            let _ = fs::File::options().write(true).open(&tmp).and_then(|f| f.set_modified(t));
+        }
     } else {
         let _ = fs::remove_file(&tmp);
     }

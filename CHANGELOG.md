@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.8.1
 
 ### Fixed
 - Two revu commands computing the working tree's fingerprint at once (the `revu web` watcher, the agent's
   `revu feedback`, a submit) collided on one temp git index and failed with `fingerprint.index.lock: File exists`.
   Each call now has its own.
+- The fingerprint missed an edit made in the same second as the last `git add` when the file kept its size (the
+  temp index got a new mtime, which hid git's "racy" check).
 - `revu web`: Ctrl-C stops at once with a page open (it waited up to 25 s); a second Ctrl-C quits right away.
 - `revu web`: the browser opens a private `.revu/web-launch.html` instead of the link, so the launch code is not on
   a command line other accounts can read. The server stops if the link is not opened in time.
