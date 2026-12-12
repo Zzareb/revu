@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `revu web`: **Export JSON** and **Export HTML** buttons on a written review (after Write review, and in past
+  reviews, `i`) open it in a new tab, as `revu export --format json|html` would write it. The tab's link holds a
+  short-lived random code (10 minutes, read-only), never the session token.
+
 ## 0.8.3
 
 ### Fixed
