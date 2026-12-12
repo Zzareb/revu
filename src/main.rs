@@ -70,6 +70,7 @@ KEYS (press F1 or ? in the reviewer for all of them)
   a r            accept / reject hunk   A R            accept / reject file
   + -            more / less context    (file list: A R U act on the whole directory)
   u              reset to pending       Tab            focus the file list
+  ctrl-a ctrl-r  accept / reject the rest of the file (pending hunks without a comment)
   v              select lines (a r u c then apply to them only)
   c              comment on line        x              delete comment
   C              overall note           i              the agent's replies
