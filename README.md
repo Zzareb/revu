@@ -334,8 +334,9 @@ The GIFs above use JetBrains Mono and the OneHalfDark theme.
 
 ## Reviewing in the browser (preview)
 
-`revu web` serves the review on `127.0.0.1` and opens your browser. It is being built in steps; this version lists
-the changed files, and the full review (diff, accept, reject, comments) comes next.
+`revu web` serves the review on `127.0.0.1` and opens your browser. It is being built in steps: this version shows
+the files and their diffs (highlighted with your theme, with the agent's notes; `n` `N` `J` `K` `g` `G` move, `?`
+lists the keys). Accepting, rejecting and commenting come next.
 
 ```bash
 revu web                     # a free port on 127.0.0.1, opens the browser

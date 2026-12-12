@@ -1,24 +1,52 @@
 :root {
-  --bg: #1e2127; --fg: #dcdfe4; --dim: #8b929e; --accent: #61afef;
-  --add: #98c379; --del: #e06c75; --line: #2c313a;
+  --bg: #282c34; --fg: #dcdfe4; --dim: #8b929e; --line: #2f343d; --sel: #3e4451; --accent: #61afef;
+  --add: #98c379; --del: #e06c75;
+  --add-bg: rgba(152, 195, 121, 0.12); --del-bg: rgba(224, 108, 117, 0.12);
+  --add-hl: rgba(152, 195, 121, 0.32); --del-hl: rgba(224, 108, 117, 0.32);
   color-scheme: dark;
 }
-@media (prefers-color-scheme: light) {
-  :root { --bg: #fafafa; --fg: #383a42; --dim: #696c77; --accent: #4078f2;
-          --add: #50a14f; --del: #e45649; --line: #e5e5e6; color-scheme: light; }
+:root.light {
+  --add: #3f8f3a; --del: #c8414a;
+  --add-bg: rgba(80, 161, 79, 0.12); --del-bg: rgba(228, 86, 73, 0.10);
+  --add-hl: rgba(80, 161, 79, 0.30); --del-hl: rgba(228, 86, 73, 0.28);
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg);
-       font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-#bar { padding: 8px 12px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: baseline; }
-#bar #summary { color: var(--dim); }
-main { display: grid; grid-template-columns: minmax(200px, 28%) 1fr; height: calc(100vh - 38px); }
-#files { overflow: auto; border-right: 1px solid var(--line); padding: 4px 0; }
-#files button { display: flex; width: 100%; gap: 8px; padding: 3px 12px; background: none; border: 0;
+       font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+#bar { height: 38px; padding: 8px 12px; border-bottom: 1px solid var(--sel); display: flex; gap: 12px;
+       align-items: baseline; white-space: nowrap; overflow: hidden; }
+#bar #summary, .dim { color: var(--dim); }
+main { display: grid; grid-template-columns: minmax(180px, 26%) 1fr; height: calc(100vh - 38px); }
+#files { overflow: auto; border-right: 1px solid var(--sel); padding: 4px 0; }
+#files button { display: flex; width: 100%; gap: 8px; padding: 2px 12px; background: none; border: 0;
                 color: inherit; font: inherit; text-align: left; cursor: pointer; }
-#files button:hover, #files button[aria-current="true"] { background: var(--line); }
-#files .path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#files .add { color: var(--add); } #files .del { color: var(--del); }
-#view { overflow: auto; padding: 8px 12px; }
+#files button:hover { background: var(--line); }
+#files button[aria-current="true"] { background: var(--sel); }
+#files .kind { width: 1ch; color: var(--accent); }
+#files .path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.add { color: var(--add); } .del { color: var(--del); }
+#view { overflow: auto; padding: 8px 12px 50vh; }
 #message { color: var(--dim); }
 .error { color: var(--del); }
+.file-title { font-size: 14px; margin: 4px 0 12px; }
+.hunk { margin: 0 0 16px; border: 1px solid var(--sel); border-radius: 6px; overflow: hidden; scroll-margin-top: 8px; }
+.hunk.current { border-color: var(--accent); }
+.hunk-head { display: flex; gap: 12px; padding: 4px 8px; background: var(--line); color: var(--dim); }
+.hunk-head .id { color: var(--accent); }
+.hunk-head .header { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note { margin: 0; padding: 6px 8px; border-bottom: 1px solid var(--sel); white-space: pre-wrap; }
+table.diff { border-collapse: collapse; width: 100%; }
+table.diff td { padding: 0 6px; vertical-align: top; }
+table.diff td.no { width: 1%; text-align: right; color: var(--dim); user-select: none; opacity: 0.7; }
+table.diff td.sign { width: 1%; user-select: none; color: var(--dim); }
+table.diff td.code { white-space: pre-wrap; overflow-wrap: anywhere; }
+tr.add { background: var(--add-bg); } tr.add td.sign { color: var(--add); }
+tr.del { background: var(--del-bg); } tr.del td.sign { color: var(--del); }
+tr.add .changed { background: var(--add-hl); border-radius: 2px; }
+tr.del .changed { background: var(--del-hl); border-radius: 2px; }
+tr.nonl td.code { color: var(--dim); font-style: italic; }
+dialog#help { background: var(--bg); color: var(--fg); border: 1px solid var(--sel); border-radius: 8px; min-width: 360px; }
+dialog#help::backdrop { background: rgba(0, 0, 0, 0.4); }
+dialog#help h2 { margin-top: 0; font-size: 15px; } dialog#help h3 { font-size: 13px; color: var(--accent); margin: 12px 0 4px; }
+dialog#help dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 0; }
+dialog#help dt { color: var(--accent); } dialog#help dd { margin: 0; }
