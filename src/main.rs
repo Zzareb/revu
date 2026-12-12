@@ -568,23 +568,15 @@ fn run() -> Result<i32> {
     } else {
         cli.base.as_deref().map(|b| Base::resolve(&root, b)).transpose()?
     };
-    let base_args = base.as_ref().map(Base::diff_args).unwrap_or_default();
     // The snapshots compared by --since-review already hold untracked files.
     let untracked = !cli.no_untracked && !cli.since_review;
-    // The committed settings of the review's base: the changes under review cannot hide themselves.
-    let config = Config::load_at(&root, Some(base.as_ref().map_or("HEAD", |b| b.merge_base.as_str())))?;
-    let context = cli.context.or(config.context).unwrap_or(3);
-    let keep = |files: Vec<diff::FileDiff>| -> Vec<diff::FileDiff> {
-        if cli.no_ignore {
-            files
-        } else {
-            files.into_iter().filter(|f| !config.ignored(&f.path)).collect()
-        }
-    };
-    let load = || diff::load(&root, &base_args, untracked, context).map(keep);
+    let ctx = revu::ops::Ctx::new(root.clone(), base.clone(), cli.context, untracked, cli.no_ignore)?;
+    let (config, context) = (&ctx.config, ctx.context);
+    let keep = |files: Vec<diff::FileDiff>| ctx.keep(files);
+    let load = || ctx.files();
 
     match &cli.cmd {
-        None => tui(&cli, root, base, &config, context, &keep),
+        None => tui(&cli, root, base, config, context, &keep),
         Some(Cmd::List { json, diff }) => Ok(cli::list(&load()?, *json, *diff, &revu::notes::load(&root))),
         Some(Cmd::Show(s)) => Ok(cli::show(&load()?, &s.selection(), s.json, &revu::notes::load(&root))),
         Some(Cmd::Accept(s)) => cli::decide(&root, load()?, &s.selection(), Decision::Accept, s.json, base.clone()),

@@ -427,6 +427,15 @@ fn mcp_serves_the_agent_commands_as_tools() {
     let list = ask(call("list_hunks", serde_json::json!({})));
     assert_eq!(list["result"]["isError"], false);
     let listed: Value = serde_json::from_str(list["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    // The tools run in-process and answer exactly what the CLI prints with --json.
+    assert_eq!(listed, json(root, &["list", "--json"]));
+    let status: Value = serde_json::from_str(
+        ask(call("status", serde_json::json!({})))["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status, json(root, &["status", "--json"]));
+    let r = ask(call("done", serde_json::json!({})));
+    assert_eq!(r["result"]["isError"], true, "{r}");
     let id = listed["hunks"][0]["id"].as_str().unwrap().to_string();
     let r = ask(call("annotate", serde_json::json!({"id": id, "text": "why"})));
     assert_eq!(r["result"]["isError"], false, "{r}");
