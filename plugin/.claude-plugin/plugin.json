@@ -1,6 +1,6 @@
 {
   "name": "revu",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Close the loop with the revu TUI: Claude acts on the hunks you rejected and the comments you left, and can stage or revert hunks by id.",
   "license": "MIT",
   "repository": "https://github.com/Zzareb/revu",

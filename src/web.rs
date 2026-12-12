@@ -115,12 +115,23 @@ struct Shared {
     session: Mutex<Session>,
     /// Held while serving: no TUI on the same repository meanwhile.
     _lock: ops::Lock,
-    hl: Highlighter,
+    hl: Mutex<Highlighter>,
     addr: SocketAddr,
     token: String,
     /// The single-use launch code and when it was made; `None` once used.
     launch: Mutex<Option<(String, Instant)>>,
+    /// The working tree's fingerprint, refreshed every few seconds (for `/events`).
+    tree: tokio::sync::watch::Receiver<String>,
+    /// When the page last called the API.
+    seen: Mutex<Instant>,
 }
+
+/// How often the working tree is checked for edits.
+const WATCH_EVERY: Duration = Duration::from_secs(2);
+/// How long `/events` waits before answering that nothing changed.
+const EVENTS_WAIT: Duration = Duration::from_secs(25);
+/// The server stops after this long without a request (no page open).
+const IDLE: Duration = Duration::from_secs(30 * 60);
 
 type St = Arc<Shared>;
 
@@ -154,6 +165,9 @@ async fn guard(State(s): State<St>, req: Request, next: Next) -> Response {
         return error(StatusCode::UNAUTHORIZED, "no_token", "missing or wrong session token");
     }
     let api = path.starts_with("/api/");
+    if api {
+        *s.seen.lock().expect("lock") = Instant::now();
+    }
     let mut res = next.run(req).await;
     let hs = res.headers_mut();
     for (k, v) in [
@@ -310,7 +324,7 @@ fn hunk_of(s: &Shared, sess: &Session, id: &str) -> Result<(usize, usize), Failu
 
 /// The file and the counts after a change to file `f`.
 fn changed_file(s: &Shared, sess: &Session, f: usize) -> Value {
-    json!({ "file": hunks_json(sess, f, &crate::notes::load(&s.ctx.root), &s.hl), "summary": sess.summary() })
+    json!({ "file": hunks_json(sess, f, &crate::notes::load(&s.ctx.root), &s.hl.lock().expect("lock")), "summary": sess.summary() })
 }
 
 /// The hunks of file `n` (its place in `/files`).
@@ -319,7 +333,7 @@ async fn file_hunks(State(s): State<St>, Path(n): Path<usize>) -> Response {
         if n >= sess.review.files.len() {
             return Err(Failure(StatusCode::NOT_FOUND, "no_file", format!("no file {n}: reload the list")));
         }
-        Ok(hunks_json(sess, n, &crate::notes::load(&s.ctx.root), &s.hl))
+        Ok(hunks_json(sess, n, &crate::notes::load(&s.ctx.root), &s.hl.lock().expect("lock")))
     })
     .await
 }
@@ -332,7 +346,7 @@ async fn review(State(s): State<St>) -> Response {
         let mut v = ops::status(&ctx.root, &sess.review.files, ctx.base.as_ref(), &conflicts)?;
         v["repo"] = json!(ctx.root.file_name().map(|n| n.to_string_lossy().into_owned()));
         v["version"] = json!(env!("CARGO_PKG_VERSION"));
-        v["theme"] = theme_json(&s.hl);
+        v["theme"] = theme_json(&s.hl.lock().expect("lock"));
         v["session"] = sess.summary();
         v["restored"] = match sess.restored.take() {
             Some(r) => json!({ "decisions": r.decisions, "comments": r.comments, "dropped": r.dropped }),
@@ -464,6 +478,56 @@ async fn submit(State(s): State<St>) -> Response {
     .await
 }
 
+/// Wait until the working tree differs from `?since=<fingerprint>` (or 25 s pass),
+/// then answer the current fingerprint. The page calls it in a loop to notice the
+/// agent's edits, like `revu --watch`.
+async fn events(State(s): State<St>, uri: axum::http::Uri) -> Response {
+    let mut rx = s.tree.clone();
+    let since = uri.query().unwrap_or_default().split('&').find_map(|kv| kv.strip_prefix("since=")).unwrap_or_default();
+    let since = since.to_string();
+    let changed = |fp: &String| !since.is_empty() && !fp.is_empty() && *fp != since;
+    if !since.is_empty() && !changed(&rx.borrow()) {
+        let _ = tokio::time::timeout(EVENTS_WAIT, rx.wait_for(|fp| changed(fp))).await;
+    }
+    let fp = rx.borrow().clone();
+    Json(json!({ "fingerprint": fp, "changed": changed(&fp) })).into_response()
+}
+
+/// Every review written in this repository, newest first, with the agent's replies.
+async fn reviews(State(s): State<St>) -> Response {
+    blocking(&s, |s| Ok(ops::history(&s.ctx.root)?)).await
+}
+
+fn outcome(o: ops::Outcome) -> Result<Value, Failure> {
+    match o.error() {
+        Some(e) => Err(Failure(StatusCode::NOT_FOUND, "no_review", e.to_string())),
+        None => Ok(o.value),
+    }
+}
+
+/// One review with its markdown and replies.
+async fn one_review(State(s): State<St>, Path(id): Path<String>) -> Response {
+    blocking(&s, move |s| outcome(ops::show_review(&s.ctx.root, &id)?)).await
+}
+
+/// Make an earlier review the open one again, for the agent to address.
+async fn reopen(State(s): State<St>, Path(id): Path<String>) -> Response {
+    blocking(&s, move |s| outcome(ops::reopen(&s.ctx.root, &id)?)).await
+}
+
+/// `{"name": ...}` sets the color theme, `{}` moves to the next one (the TUI's `t`).
+async fn theme(State(s): State<St>, Json(b): Json<Value>) -> Response {
+    blocking(&s, move |s| {
+        let mut hl = s.hl.lock().expect("lock");
+        match b["name"].as_str() {
+            Some(name) => hl.set_theme(name).map_err(|e| bad(format!("{e:#}")))?,
+            None => hl.cycle(),
+        }
+        Ok(theme_json(&hl))
+    })
+    .await
+}
+
 fn asset(kind: &'static str, body: &'static str) -> Response {
     ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache")], body).into_response()
 }
@@ -484,6 +548,11 @@ fn router(s: St) -> Router {
         .route("/api/v1/undo", post(undo))
         .route("/api/v1/reload", post(reload))
         .route("/api/v1/submit", post(submit))
+        .route("/api/v1/events", get(events))
+        .route("/api/v1/theme", post(theme))
+        .route("/api/v1/reviews", get(reviews))
+        .route("/api/v1/reviews/{id}", get(one_review))
+        .route("/api/v1/reviews/{id}/reopen", post(reopen))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "no such page") })
         .layer(middleware::from_fn_with_state(s.clone(), guard))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
@@ -519,7 +588,19 @@ pub fn serve(ctx: Ctx, opts: Options) -> Result<i32> {
         return Ok(0);
     }
     let launch = Mutex::new(Some((code.clone(), Instant::now())));
-    let s = Arc::new(Shared { ctx, session: Mutex::new(session), _lock: lock, hl, addr, token: token()?, launch });
+    let (tx, tree) = tokio::sync::watch::channel(crate::state::fingerprint(&ctx.root).unwrap_or_default());
+    let root = ctx.root.clone();
+    let s = Arc::new(Shared {
+        ctx,
+        session: Mutex::new(session),
+        _lock: lock,
+        hl: Mutex::new(hl),
+        addr,
+        token: token()?,
+        launch,
+        tree,
+        seen: Mutex::new(Instant::now()),
+    });
     let shown = match addr.ip() {
         ip if ip.is_unspecified() => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port()),
         _ => addr,
@@ -541,11 +622,37 @@ pub fn serve(ctx: Ctx, opts: Options) -> Result<i32> {
         open_browser(&url);
     }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let idle = s.clone();
     rt.block_on(async move {
         let listener = tokio::net::TcpListener::from_std(listener)?;
-        axum::serve(listener, router(s)).await?;
+        // Watch the working tree; stop when nobody has used the page for a while.
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(WATCH_EVERY).await;
+                let r = root.clone();
+                if let Ok(Ok(fp)) = tokio::task::spawn_blocking(move || crate::state::fingerprint(&r)).await {
+                    tx.send_if_modified(|old| (*old != fp).then(|| *old = fp).is_some());
+                }
+            }
+        });
+        let stop = async move {
+            let quiet = async {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    if idle.seen.lock().expect("lock").elapsed() > IDLE {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = quiet => eprintln!("revu: no page open for {} minutes; stopping.", IDLE.as_secs() / 60),
+            }
+        };
+        axum::serve(listener, router(s)).with_graceful_shutdown(stop).await?;
         Ok::<_, anyhow::Error>(())
     })?;
+    // The draft is saved after every change: run revu web or revu again to resume.
     Ok(0)
 }
 

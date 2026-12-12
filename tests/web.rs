@@ -310,3 +310,41 @@ fn one_interactive_review_at_a_time() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("another review is open"), "{out:?}");
 }
+
+#[test]
+fn events_report_the_agents_edits_and_history_lists_reviews() {
+    let tmp = repo();
+    let root = tmp.path();
+    let s = start(root, &[]);
+    let t = login(&s);
+    // Without `since`: the current fingerprint, right away.
+    let (st, ev) = api(&s, &t, "GET", "events", "");
+    assert_eq!(st, 200);
+    let fp = ev["fingerprint"].as_str().unwrap().to_string();
+    assert!(!fp.is_empty() && ev["changed"] == false);
+    // An edit is reported within a few seconds.
+    fs::write(root.join("b.txt"), "new\n").unwrap();
+    let started = std::time::Instant::now();
+    let (_, ev) = api(&s, &t, "GET", &format!("events?since={fp}"), "");
+    assert_eq!(ev["changed"], true, "{ev}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+
+    let (_, list) = api(&s, &t, "GET", "reviews", "");
+    assert_eq!(list["reviews"].as_array().unwrap().len(), 0);
+    // `t`: the next color theme, or one by name.
+    let (st, th) = api(&s, &t, "POST", "theme", "{}");
+    assert_eq!(st, 200);
+    assert_ne!(th["name"], "OneHalfDark");
+    assert_eq!(api(&s, &t, "POST", "theme", r#"{"name":"GitHub"}"#).1["name"], "GitHub");
+    assert_eq!(api(&s, &t, "POST", "theme", r#"{"name":"nope"}"#).0, 400);
+    assert_eq!(api(&s, &t, "GET", "reviews/123", "").0, 404);
+    api(&s, &t, "POST", "decisions", r#"{"scope":"rest_of_review","decision":"accept"}"#);
+    let (st, out) = api(&s, &t, "POST", "submit", "{}");
+    assert_eq!(st, 200, "{out}");
+    let id = out["result"]["review"].as_str().unwrap().to_string();
+    let (_, list) = api(&s, &t, "GET", "reviews", "");
+    assert_eq!(list["reviews"][0]["id"], id.as_str());
+    let (st, one) = api(&s, &t, "GET", &format!("reviews/{id}"), "");
+    assert_eq!(st, 200);
+    assert!(one["markdown"].as_str().unwrap().contains("Code review feedback"));
+}
