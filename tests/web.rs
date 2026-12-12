@@ -133,6 +133,23 @@ fn the_page_and_api_need_the_token_and_the_right_host() {
     assert_eq!(st, 200);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["changes"]["files"], 2);
 
+    // A file's hunks: highlighted pieces, line numbers and the agent's note, as data (never HTML).
+    let (st, _, body) = send(p, "GET", "/api/v1/files/0/hunks", &[("Authorization", &auth)], "");
+    assert_eq!(st, 200, "{body}");
+    let f: Value = serde_json::from_str(&body).unwrap();
+    let h = &f["hunks"][0];
+    assert_eq!(h["id"].as_str().unwrap().len(), 8);
+    let lines = h["lines"].as_array().unwrap();
+    assert!(lines.iter().any(|l| l["kind"] == "+" && l["new"] == 2), "{h}");
+    let text: String = lines
+        .iter()
+        .filter(|l| l["kind"] == "+")
+        .flat_map(|l| l["spans"].as_array().unwrap().iter().map(|s| s[1].as_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(text, "TWO");
+    assert_eq!(send(p, "GET", "/api/v1/files/99/hunks", &[("Authorization", &auth)], "").0, 404);
+    assert_eq!(send(p, "GET", "/api/v1/files/0/hunks", &[], "").0, 401);
+
     // localhost and the IP both work; any domain name is refused, even with the token (DNS rebinding).
     let lh = format!("localhost:{p}");
     assert_eq!(send(p, "GET", "/api/v1/files", &[("Host", &lh), ("Authorization", &auth)], "").0, 200);

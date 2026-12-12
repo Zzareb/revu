@@ -14,9 +14,11 @@
 //! - Responses carry a strict Content-Security-Policy and `nosniff`; the page
 //!   inserts every string from the repository as text, never as HTML.
 
+use crate::diff::{FileDiff, LineKind};
+use crate::highlight::{self, Highlighter};
 use crate::ops::{self, Ctx};
 use anyhow::{bail, Context, Result};
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -46,6 +48,8 @@ pub struct Options {
     pub port: Option<u16>,
     pub allow_remote: bool,
     pub open: bool,
+    /// Color theme of the code (default: `theme` in the config, else OneHalfDark).
+    pub theme: Option<String>,
 }
 
 /// Choose the address to listen on: loopback unless remote access is asked for explicitly.
@@ -106,6 +110,7 @@ pub fn host_ok(host: &str, bound: SocketAddr) -> bool {
 
 struct Shared {
     ctx: Ctx,
+    hl: Highlighter,
     addr: SocketAddr,
     token: String,
     /// The single-use launch code and when it was made; `None` once used.
@@ -186,24 +191,101 @@ async fn session(State(s): State<St>, Json(body): Json<Value>) -> Response {
     }
 }
 
+/// A failed request: its status, a stable code and a message.
+struct Failure(StatusCode, &'static str, String);
+
+impl From<anyhow::Error> for Failure {
+    fn from(e: anyhow::Error) -> Self {
+        Failure(StatusCode::INTERNAL_SERVER_ERROR, "failed", format!("{e:#}"))
+    }
+}
+
 /// Run blocking work (git, files) off the async threads and turn errors into JSON.
-async fn blocking(s: &St, f: impl FnOnce(&Ctx) -> Result<Value> + Send + 'static) -> Response {
+async fn blocking(s: &St, f: impl FnOnce(&Shared) -> Result<Value, Failure> + Send + 'static) -> Response {
     let s = s.clone();
-    match tokio::task::spawn_blocking(move || f(&s.ctx)).await {
+    match tokio::task::spawn_blocking(move || f(&s)).await {
         Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &format!("{e:#}")),
+        Ok(Err(Failure(status, code, msg))) => error(status, code, &msg),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "the request crashed"),
     }
 }
 
+/// `#rrggbb` for a color of the theme.
+fn hex(c: ratatui::style::Color) -> Value {
+    match c {
+        ratatui::style::Color::Rgb(r, g, b) => json!(format!("#{r:02x}{g:02x}{b:02x}")),
+        _ => Value::Null,
+    }
+}
+
+/// The theme's page colors, for the stylesheet.
+fn theme_json(hl: &Highlighter) -> Value {
+    let t = &hl.theme().settings;
+    let c = |x: Option<syntect::highlighting::Color>| x.map(highlight::rgb).map(hex).unwrap_or(Value::Null);
+    json!({ "name": hl.name(), "background": c(t.background), "foreground": c(t.foreground),
+            "selection": c(t.selection), "gutter": c(t.gutter_foreground), "line_highlight": c(t.line_highlight) })
+}
+
+/// Every hunk of one file: lines with their numbers, highlighted pieces and the changed part.
+fn hunks_json(f: &FileDiff, ids: &[String], notes: &ops::Notes, hl: &Highlighter) -> Value {
+    let spans = hl.file(f);
+    let hunks: Vec<Value> = f
+        .hunks
+        .iter()
+        .enumerate()
+        .map(|(hi, h)| {
+            let parts = highlight::changed_parts(h);
+            let lines: Vec<Value> = h
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(li, l)| {
+                    let kind = match l.kind {
+                        LineKind::Add => "+",
+                        LineKind::Del => "-",
+                        LineKind::Context => " ",
+                        LineKind::NoNewline => "\\",
+                    };
+                    let pieces: Vec<Value> = highlight::split_spans(&spans[hi][li], parts[li])
+                        .into_iter()
+                        .map(|(c, t, changed)| json!([hex(c), t, changed]))
+                        .collect();
+                    json!({ "kind": kind, "old": l.old_no, "new": l.new_no, "spans": pieces })
+                })
+                .collect();
+            let (added, removed) = ops::counts(f, hi);
+            json!({
+                "id": ids[hi], "header": h.header, "synthetic": h.synthetic, "note": notes.get(&ids[hi]),
+                "added": added, "removed": removed, "lines": lines,
+            })
+        })
+        .collect();
+    json!({ "path": f.path, "kind": f.label(), "whole_file": f.whole_file(), "hunks": hunks })
+}
+
+/// The hunks of file `n` (its place in `/files`).
+async fn file_hunks(State(s): State<St>, Path(n): Path<usize>) -> Response {
+    blocking(&s, move |s| {
+        let files = s.ctx.files()?;
+        let Some(f) = files.get(n) else {
+            return Err(Failure(StatusCode::NOT_FOUND, "no_file", format!("no file {n}: reload the list")));
+        };
+        let ids = ops::hunk_ids(&files);
+        Ok(hunks_json(f, &ids[n], &crate::notes::load(&s.ctx.root), &s.hl))
+    })
+    .await
+}
+
 /// The repository, the base of a branch review and the state of the review.
 async fn review(State(s): State<St>) -> Response {
-    blocking(&s, |ctx| {
+    blocking(&s, |s| {
+        let ctx = &s.ctx;
         let files = ctx.files()?;
         let conflicts = crate::diff::unmerged(&ctx.root)?;
         let mut v = ops::status(&ctx.root, &files, ctx.base.as_ref(), &conflicts)?;
         v["repo"] = json!(ctx.root.file_name().map(|n| n.to_string_lossy().into_owned()));
         v["version"] = json!(env!("CARGO_PKG_VERSION"));
+        v["theme"] = theme_json(&s.hl);
         Ok(v)
     })
     .await
@@ -211,8 +293,8 @@ async fn review(State(s): State<St>) -> Response {
 
 /// The changed files with their counts.
 async fn files(State(s): State<St>) -> Response {
-    blocking(&s, |ctx| {
-        let files = ctx.files()?;
+    blocking(&s, |s| {
+        let files = s.ctx.files()?;
         let list: Vec<Value> = files
             .iter()
             .map(|f| json!({ "path": f.path, "kind": f.label(), "hunks": f.hunks.len(), "added": f.adds, "removed": f.dels }))
@@ -234,6 +316,7 @@ fn router(s: St) -> Router {
         .route("/api/v1/session", post(session))
         .route("/api/v1/review", get(review))
         .route("/api/v1/files", get(files))
+        .route("/api/v1/files/{n}/hunks", get(file_hunks))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "no such page") })
         .layer(middleware::from_fn_with_state(s.clone(), guard))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
@@ -258,7 +341,9 @@ pub fn serve(ctx: Ctx, opts: Options) -> Result<i32> {
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
     let code = token()?;
-    let s = Arc::new(Shared { ctx, addr, token: token()?, launch: Mutex::new(Some((code.clone(), Instant::now()))) });
+    let hl = Highlighter::new(opts.theme.as_deref().or(ctx.config.theme.as_deref()).unwrap_or("OneHalfDark"))?;
+    let s =
+        Arc::new(Shared { ctx, hl, addr, token: token()?, launch: Mutex::new(Some((code.clone(), Instant::now()))) });
     let shown = match addr.ip() {
         ip if ip.is_unspecified() => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port()),
         _ => addr,

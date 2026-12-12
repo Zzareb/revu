@@ -712,6 +712,7 @@ fn web(
         port: port.or(w.port),
         allow_remote: allow_remote || w.allow_remote,
         open: !no_open,
+        theme: None,
     };
     revu::web::serve(ctx, opts)
 }

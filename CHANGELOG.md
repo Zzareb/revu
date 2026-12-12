@@ -10,7 +10,8 @@
 - `revu web` (preview): a local web server for the review, on 127.0.0.1 by default, with a single-use launch link,
   a session token, Host and Origin checks and a strict Content-Security-Policy. `--host`, `--port`,
   `--allow-remote` (needed for a non-loopback address) and `--no-open`; defaults under `[web]` in the personal
-  config only. This first version lists the changed files.
+  config only. It shows the changed files and their highlighted diffs with the agent's notes; `n` `N` `J` `K`
+  `g` `G` move and `?` lists the keys.
 
 ### Changed
 - `revu mcp` runs its tools in its own process instead of starting `revu ... --json` for each call; the answers are
