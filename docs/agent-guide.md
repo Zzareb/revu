@@ -18,11 +18,13 @@ When the user says they reviewed your changes (or asks you to check the review):
      reviewing: their decisions were not applied, so ask before acting on them.
 2. The person's decisions are already applied:
    - accepted hunks are **staged**: leave them unless a comment asks for a change;
-   - rejected hunks were **reverted**: do not reapply them as they were.
+   - rejected hunks were **reverted**: do not reapply them as they were;
+   - hunks **to improve** were left in place, unstaged: edit that code as the
+     reviewer's note asks, rather than rewriting it from scratch.
    - In a **branch review** (the review says so), accepted hunks were left as
      they are and the reverts of rejected hunks are **staged**: keep them.
 3. Address every item: the overall note, each rejected change (follow the
-   reviewer's notes), and each comment on kept changes. Items are numbered;
+   reviewer's notes), each change to improve, and each comment on kept changes. Items are numbered;
    after each one, tell the person what you did with
    `revu reply <number> "what you changed, or why not"`. They read the
    answers in the reviewer. A rejected change marked **(some lines)** had only

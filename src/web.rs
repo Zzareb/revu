@@ -413,13 +413,13 @@ async fn files(State(s): State<St>) -> Response {
     with_session(&s, |_, sess| Ok(sess.summary())).await
 }
 
-/// `{"decision": "accept"|"reject"|"pending", "lines": [from, to]?}` on one hunk.
+/// `{"decision": "accept"|"reject"|"improve"|"pending", "lines": [from, to]?}` on one hunk.
 async fn decide(State(s): State<St>, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
     with_session(&s, move |s, sess| {
         let d = b["decision"]
             .as_str()
             .and_then(ops::parse_decision)
-            .ok_or_else(|| bad("decision: accept, reject or pending"))?;
+            .ok_or_else(|| bad("decision: accept, reject, improve or pending"))?;
         let (f, h) = hunk_of(s, sess, &id)?;
         let lines = match b["lines"].as_array().map(|a| a.iter().map(Value::as_u64).collect::<Vec<_>>()) {
             None => None,
@@ -444,7 +444,7 @@ async fn decide_many(State(s): State<St>, Json(b): Json<Value>) -> Response {
         let d = b["decision"]
             .as_str()
             .and_then(ops::parse_decision)
-            .ok_or_else(|| bad("decision: accept, reject or pending"))?;
+            .ok_or_else(|| bad("decision: accept, reject, improve or pending"))?;
         let n = sess.review.files.len();
         let file = b["file"].as_u64().map(|f| f as usize).filter(|f| *f < n);
         let mut skipped = Vec::new();

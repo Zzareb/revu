@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Reject to improve: `m` rejects a hunk but leaves it in the working tree, unstaged, and asks for a note (`M`: the
+  whole file; in the file list `m` / `M` for the file / its directory). The review lists it under **Changes to
+  improve (left in place)** with the note and the diff, so the agent edits the code that is there instead of writing
+  it again. `r` still rejects and discards (reverts). Also in `revu web` (Improve, Save and improve, `m` `M`), in the
+  draft, the HTML/JSON export (`counts.improve`, comments flagged **To improve.**), `revu status` and the JSON of
+  `revu status` / `revu web`.
+
 ## 0.8.1
 
 ### Fixed
