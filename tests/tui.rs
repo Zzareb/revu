@@ -329,3 +329,104 @@ fn plus_shows_more_of_the_file_around_a_hunk() {
     let out = screen(&mut a, 100, 30);
     assert!(!out.contains("line 12"), "{out}");
 }
+
+#[test]
+fn ctrl_a_accepts_the_rest_of_the_file_but_not_the_commented_hunk() {
+    use revu::review::Decision;
+    let d = "diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-a\n+A\n@@ -10 +10 @@\n-b\n+B\n@@ -20 +20 @@\n-c\n+C\n@@ -30 +30 @@\n-d\n+D\n";
+    let mut a = app(d);
+    // Reject the first hunk, then comment on the second.
+    key(&mut a, KeyCode::Char('r'));
+    key(&mut a, KeyCode::Char('c'));
+    typed(&mut a, "rename this");
+    key(&mut a, KeyCode::Enter);
+    ctrl(&mut a, 'a');
+    assert_eq!(a.review.decisions[0], vec![Decision::Reject, Decision::Pending, Decision::Accept, Decision::Accept]);
+    // Nothing left: a second press changes nothing.
+    ctrl(&mut a, 'r');
+    assert_eq!(a.review.decisions[0], vec![Decision::Reject, Decision::Pending, Decision::Accept, Decision::Accept]);
+}
+
+const FOUR: &str = "diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-a\n+A\n@@ -10 +10 @@\n-b\n+B lock\n@@ -20 +20 @@\n-c\n+C\n@@ -30 +30 @@\n-d\n+D lock\ndiff --git a/y.txt b/y.txt\n--- a/y.txt\n+++ b/y.txt\n@@ -1 +1 @@\n-e\n+E\n";
+
+fn alt(app: &mut App, code: KeyCode) {
+    app.handle_key(KeyEvent::new(code, KeyModifiers::ALT));
+}
+
+#[test]
+fn z_undoes_decisions_and_comments_one_step_at_a_time() {
+    use revu::review::Decision::*;
+    let mut a = app(FOUR);
+    key(&mut a, KeyCode::Char('a'));
+    key(&mut a, KeyCode::Char('c'));
+    typed(&mut a, "why");
+    key(&mut a, KeyCode::Enter);
+    ctrl(&mut a, 'a');
+    assert_eq!(a.review.decisions[0], vec![Accept, Pending, Accept, Accept]);
+    key(&mut a, KeyCode::Char('z'));
+    assert_eq!(a.review.decisions[0], vec![Accept, Pending, Pending, Pending]);
+    assert_eq!(a.review.comments.len(), 1);
+    key(&mut a, KeyCode::Char('z'));
+    assert!(a.review.comments.is_empty());
+    key(&mut a, KeyCode::Char('z'));
+    assert_eq!(a.review.decisions[0], vec![Pending; 4]);
+    key(&mut a, KeyCode::Char('z'));
+    assert_eq!(a.message.as_deref(), Some("Nothing to undo."));
+}
+
+#[test]
+fn alt_enter_saves_the_comment_and_rejects_the_hunk() {
+    use revu::review::Decision::*;
+    let mut a = app(FOUR);
+    key(&mut a, KeyCode::Char('c'));
+    typed(&mut a, "no");
+    alt(&mut a, KeyCode::Enter);
+    assert_eq!(a.review.decisions[0][0], Reject);
+    assert_eq!(a.review.comments.values().next().unwrap(), "no");
+    assert_eq!(a.current_hunk(), 1, "goes on to the next pending hunk");
+}
+
+#[test]
+fn angle_brackets_jump_to_pending_hunks_and_braces_to_comments() {
+    let mut a = app(FOUR);
+    key(&mut a, KeyCode::Char('a'));
+    key(&mut a, KeyCode::Char('a'));
+    // Back at hunk 2; hunks 0 and 1 are decided.
+    a.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+    typed(&mut a, "here");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Char('>'));
+    assert_eq!((a.file, a.current_hunk()), (0, 3));
+    key(&mut a, KeyCode::Char('>'));
+    assert_eq!((a.file, a.current_hunk()), (1, 0));
+    key(&mut a, KeyCode::Char('>'));
+    assert_eq!((a.file, a.current_hunk()), (0, 2), "wraps around, skipping decided hunks");
+    key(&mut a, KeyCode::Char('<'));
+    assert_eq!((a.file, a.current_hunk()), (1, 0));
+    key(&mut a, KeyCode::Char('}'));
+    assert_eq!((a.file, a.current_hunk()), (0, 2));
+}
+
+#[test]
+fn ctrl_a_in_the_file_list_accepts_the_rest_of_every_listed_file() {
+    use revu::review::Decision::*;
+    let mut a = app(FOUR);
+    key(&mut a, KeyCode::Char('c'));
+    typed(&mut a, "keep");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Tab);
+    ctrl(&mut a, 'a');
+    assert_eq!(a.review.decisions[0], vec![Pending, Accept, Accept, Accept]);
+    assert_eq!(a.review.decisions[1], vec![Accept]);
+}
+
+#[test]
+fn ctrl_r_in_a_search_rejects_every_matching_hunk() {
+    use revu::review::Decision::*;
+    let mut a = app(FOUR);
+    key(&mut a, KeyCode::Char('/'));
+    typed(&mut a, "LOCK");
+    ctrl(&mut a, 'r');
+    assert_eq!(a.review.decisions[0], vec![Pending, Reject, Pending, Reject]);
+    assert_eq!(a.review.decisions[1], vec![Pending]);
+}
