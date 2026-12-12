@@ -30,6 +30,7 @@ fn repo() -> tempfile::TempDir {
 
 struct Server {
     child: Child,
+    _out: BufReader<std::process::ChildStdout>,
     port: u16,
     code: String,
 }
@@ -49,15 +50,16 @@ fn start(dir: &Path, extra: &[&str]) -> Server {
         .args(extra)
         .env("XDG_CONFIG_HOME", dir.join(".no-config"))
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    out.read_line(&mut line).unwrap();
     let url = line.split_whitespace().last().unwrap_or_else(|| panic!("no link in {line:?}")).to_string();
     let rest = url.strip_prefix("http://127.0.0.1:").unwrap_or_else(|| panic!("not loopback: {url}"));
     let (port, code) = rest.split_once("/#code=").unwrap();
-    Server { child, port: port.parse().unwrap(), code: code.to_string() }
+    Server { child, _out: out, port: port.parse().unwrap(), code: code.to_string() }
 }
 
 /// Send one HTTP/1.1 request; returns (status, headers, body).
