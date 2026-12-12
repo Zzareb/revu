@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Two revu commands computing the working tree's fingerprint at once (the `revu web` watcher, the agent's
+  `revu feedback`, a submit) collided on one temp git index and failed with `fingerprint.index.lock: File exists`.
+  Each call now has its own.
+- `revu web`: Ctrl-C stops at once with a page open (it waited up to 25 s); a second Ctrl-C quits right away.
+- `revu web`: the browser opens a private `.revu/web-launch.html` instead of the link, so the launch code is not on
+  a command line other accounts can read. The server stops if the link is not opened in time.
+- `revu web`: the page watches the working tree with `git status` and file stats instead of `git add -A` every 2 s.
+- `revu web`: big files: highlighting is computed once, a decision sends back only its hunk, and keys pressed while a
+  request runs apply in order (pressing `a` five times decides five hunks).
+- `revu web`: themes are set by name only (a path read any file); comments and whole-file decisions refuse a file
+  changed on disk, and "rest of the review" skips such files and lists them; a wrong launch code is reported as such.
+- `revu web`: the page keeps retrying after a network drop instead of giving up; `>` and `s` no longer fail in the
+  Reviews view.
+- The review lock uses `flock`: released when the process ends, however it ends, and never taken by two processes.
+
 ## 0.8.0
 
 ### Added

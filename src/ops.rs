@@ -486,57 +486,59 @@ pub fn draft_scope(base: Option<&Base>, git_args: &[String], context: u32, untra
 
 /// Only one interactive review (the TUI or `revu web`) per repository at a
 /// time: the second would overwrite the first one's draft and decisions.
-/// Removed when dropped; a lock left by a process that is gone is taken over.
-pub struct Lock(PathBuf);
+///
+/// The file is locked with `flock`, which the system releases when the process
+/// ends however it ends, so a crash leaves nothing to clean up and two processes
+/// can never both take over a stale lock. Its text (pid and command) is only for
+/// the message; it is emptied when the lock is dropped.
+pub struct Lock(std::fs::File);
 
 impl Lock {
     pub fn take(root: &Path, what: &str) -> Result<Lock> {
-        let dir = state::ensure_dir(root)?;
-        let path = dir.join("session.lock");
-        for _ in 0..2 {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut f) => {
-                    use std::io::Write;
-                    writeln!(f, "{} {what}", std::process::id())?;
-                    return Ok(Lock(path));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let held = std::fs::read_to_string(&path).unwrap_or_default();
-                    let mut parts = held.split_whitespace();
-                    let pid = parts.next().unwrap_or_default().to_string();
-                    let by = parts.next().unwrap_or("revu").to_string();
-                    if pid.parse::<u32>().is_ok_and(alive) {
-                        anyhow::bail!(
-                            "another review is open in this repository ({by}, process {pid}). \
-                             Finish it first, or remove {} if that process is gone.",
-                            path.display()
-                        );
-                    }
-                    let _ = std::fs::remove_file(&path);
-                }
-                Err(e) => return Err(e.into()),
-            }
+        use std::io::{Read, Seek, Write};
+        let path = state::ensure_dir(root)?.join("session.lock");
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+        if !try_lock(&f)? {
+            let mut held = String::new();
+            let _ = f.read_to_string(&mut held);
+            let mut parts = held.split_whitespace();
+            let pid = parts.next().unwrap_or("?").to_string();
+            let by = parts.next().unwrap_or("revu").to_string();
+            anyhow::bail!("another review is open in this repository ({by}, process {pid}). Finish it first.");
         }
-        anyhow::bail!("could not take {}", path.display())
+        f.set_len(0)?;
+        f.rewind()?;
+        writeln!(f, "{} {what}", std::process::id())?;
+        Ok(Lock(f))
     }
+}
+
+#[cfg(unix)]
+fn try_lock(f: &std::fs::File) -> Result<bool> {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: flock on a file descriptor this function borrows; it touches no memory.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(true);
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::EWOULDBLOCK) => Ok(false),
+        _ => Err(e.into()),
+    }
+}
+
+#[cfg(not(unix))]
+fn try_lock(_: &std::fs::File) -> Result<bool> {
+    Ok(true)
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // Emptied, not removed: removing would let a process that opened the old
+        // file lock it while another creates a new one. Older revu versions read
+        // the empty file as "no live process" and take it.
+        let _ = self.0.set_len(0);
     }
-}
-
-/// Whether a process with this id runs.
-fn alive(pid: u32) -> bool {
-    if pid == std::process::id() {
-        return true;
-    }
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
 }
 
 fn decision_str(d: Decision) -> &'static str {
