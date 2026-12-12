@@ -88,3 +88,19 @@ dialog#help dt.group { color: var(--fg); font-weight: 600; margin-top: 8px; }
          background: var(--sel); color: var(--fg); opacity: 0; transition: opacity 0.2s; pointer-events: none; max-width: 80vw; }
 #toast.show { opacity: 1; }
 #toast.error { color: var(--del); }
+.banner { font: inherit; font-size: 12px; background: var(--accent); color: var(--bg); border: 0; border-radius: 4px;
+          padding: 2px 10px; cursor: pointer; }
+tr.split td.code { width: 50%; }
+tr.split td.add { background: var(--add-bg); } tr.split td.del { background: var(--del-bg); }
+tr.split td.code.add .changed { background: var(--add-hl); } tr.split td.code.del .changed { background: var(--del-hl); }
+tr.split td.code.selected { box-shadow: inset 0 0 0 999px rgba(97, 175, 239, 0.18); }
+tr.split td.code.ld-reject { text-decoration: line-through; opacity: 0.6; }
+td.empty { background: var(--line); }
+table.history { border-collapse: collapse; }
+table.history td { padding: 3px 12px 3px 0; }
+.status.open { color: var(--accent); } .status.stale { color: var(--del); } .status.done { color: var(--dim); }
+ol.items li { margin-bottom: 8px; } ol.items p { margin: 2px 0; white-space: pre-wrap; }
+.reply { border-left: 3px solid var(--add); padding-left: 8px; }
+pre.markdown { white-space: pre-wrap; background: var(--line); padding: 8px; border-radius: 6px; }
+h3 { font-size: 13px; color: var(--accent); }
+.actions.start { justify-content: flex-start; }
