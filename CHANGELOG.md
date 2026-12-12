@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.4
 
 ### Added
 - `revu web`: **Export JSON** and **Export HTML** buttons on a written review (after Write review, and in past
