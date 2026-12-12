@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- `revu mcp` runs its tools in its own process instead of starting `revu ... --json` for each call; the answers are
+  the same.
+- Internal: a shared core (`ops`) now does the work of the agent commands for the CLI and MCP, and will serve the
+  coming web UI.
+
 ## 0.7.0
 
 ### Added
