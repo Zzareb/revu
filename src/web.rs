@@ -270,10 +270,12 @@ pub fn serve(ctx: Ctx, opts: Options) -> Result<i32> {
              anyone on the network can read the diff and the token."
         );
     }
-    println!("revu: reviewing in the browser at {url}");
-    println!("revu: the link works once, for {} seconds. Ctrl-C stops the server.", LAUNCH_TTL.as_secs());
+    // The server outlives whoever reads its output (a closed pipe must not stop it).
     use std::io::Write;
-    std::io::stdout().flush()?;
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "revu: reviewing in the browser at {url}");
+    let _ = writeln!(out, "revu: the link works once, for {} seconds. Ctrl-C stops the server.", LAUNCH_TTL.as_secs());
+    let _ = out.flush();
     if opts.open {
         open_browser(&url);
     }
