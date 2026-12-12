@@ -29,11 +29,13 @@ precise review, so it fixes what you flagged and leaves the rest alone.
 THE LOOP
   1. Your agent edits your code.
   2. Run `revu` (no command) and step through every hunk:
-     a accept, r reject, c comment on a line, C overall note.
-     v selects lines, so a/r/c apply to just those lines.
+     a accept, r reject (and discard), m reject to improve, c comment on a
+     line, C overall note. v selects lines, so a/r/c apply to just those lines.
   3. Press w to write:
      - accepted hunks are staged (git add),
      - rejected hunks are reverted (new files go to .revu/trash/),
+     - hunks to improve stay in place, unstaged, with your note, so the agent
+       revises the code that is there instead of writing it again,
      - your notes become the open review in .revu/feedback.md.
   4. Tell the agent to act on it. In Claude Code: /revu:feedback.
      Any other agent: \"Run `revu feedback` and address the review.\"
@@ -68,7 +70,8 @@ KEYS (press F1 or ? in the reviewer for all of them)
   j k / arrows   move line              ctrl-d ctrl-u  half page
   n N            next / prev hunk       J K / -> <-    next / prev file
   a r            accept / reject hunk   A R            accept / reject file
-  + -            more / less context    (file list: A R U act on the whole directory)
+  m              reject to improve: kept in place, asks for a note    M  the whole file
+  + -            more / less context    (file list: A R M U act on the whole directory)
   u              reset to pending       Tab            focus the file list
   ctrl-a ctrl-r  accept / reject the rest of the file (pending hunks without a comment);
                  in the file list: every listed file; in / search: every hunk matching it
@@ -231,6 +234,9 @@ enum Cmd {
     #[command(after_long_help = "Examples:\n  revu accept 3fa2\n  revu accept --file README.md\n  revu accept --all")]
     Accept(Sel),
     /// Revert hunks in the working tree (new files are moved to .revu/trash/)
+    ///
+    /// This is reject and discard. To reject a change but keep it for the agent
+    /// to improve, press m in the reviewer (`revu` or `revu web`).
     ///
     /// The full diff is saved to .revu/backup-<time>.patch first. With --base,
     /// the hunk is reverted in the working tree and the index, so the revert is

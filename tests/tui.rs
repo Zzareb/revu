@@ -430,3 +430,44 @@ fn ctrl_r_in_a_search_rejects_every_matching_hunk() {
     assert_eq!(a.review.decisions[0], vec![Pending, Reject, Pending, Reject]);
     assert_eq!(a.review.decisions[1], vec![Pending]);
 }
+
+#[test]
+fn m_rejects_to_improve_asks_for_a_note_then_moves_on() {
+    use revu::review::{Decision, FileStatus};
+    let mut a = app(THREE_FILES);
+    key(&mut a, KeyCode::Char('m'));
+    assert_eq!(a.review.decisions[0][0], Decision::Improve);
+    assert!(screen(&mut a, 90, 20).contains("what to improve in"));
+    typed(&mut a, "tidy this");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.review.comments.get(&(0, 0, None)).map(String::as_str), Some("tidy this"));
+    assert_ne!(a.file, 0, "saving the note goes on to the next pending hunk");
+    // With a comment already there, m decides and moves on at once.
+    let f = a.file;
+    key(&mut a, KeyCode::Char('c'));
+    typed(&mut a, "rename");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Char('m'));
+    assert_eq!(a.review.decisions[f][0], Decision::Improve);
+    assert_eq!(a.review.file_status(f), FileStatus::Improve);
+    // A selection is ignored: "improve" is for the whole hunk. Esc keeps it without a note.
+    let mut b = app(TWO_CHANGES);
+    key(&mut b, KeyCode::Char('j'));
+    key(&mut b, KeyCode::Char('v'));
+    key(&mut b, KeyCode::Char('m'));
+    key(&mut b, KeyCode::Esc);
+    assert_eq!(b.review.decisions[0][0], Decision::Improve);
+    assert!(b.review.comments.is_empty());
+    let out = screen(&mut b, 90, 20);
+    assert!(out.contains("TO IMPROVE") && out.contains('↻'), "{out}");
+    // z undoes it; M improves the whole file; the draft keeps it.
+    key(&mut b, KeyCode::Char('z'));
+    assert_eq!(b.review.decisions[0][0], Decision::Pending);
+    key(&mut b, KeyCode::Char('M'));
+    assert_eq!(b.review.decisions[0][0], Decision::Improve);
+    let ids = revu::cli::hunk_ids(&b.review.files);
+    let d = revu::draft::capture(&b.review, &ids, "s").unwrap();
+    let mut r = Review::new(parse(TWO_CHANGES.as_bytes()));
+    revu::draft::restore(&mut r, &ids, &d);
+    assert_eq!(r.decisions[0][0], Decision::Improve);
+}

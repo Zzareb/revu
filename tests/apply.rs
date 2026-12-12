@@ -79,3 +79,54 @@ fn stages_accepted_reverts_rejected_and_writes_feedback() {
     let again = diff::load(root, &[], true, 3).unwrap();
     assert!(again.is_empty(), "{:?}", again.iter().map(|f| &f.path).collect::<Vec<_>>());
 }
+
+#[test]
+fn improve_leaves_the_change_in_place_unstaged_and_asks_the_agent_to_revise_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "t@example.com"]);
+    git(root, &["config", "user.name", "t"]);
+    fs::write(root.join("a.txt"), numbered(30)).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "init"]);
+    let edited = numbered(30).replace("line 2\n", "line TWO\n").replace("line 28\n", "line 28\nslow loop\n");
+    fs::write(root.join("a.txt"), &edited).unwrap();
+    fs::write(root.join("new.rs"), "fn draft() {}\n").unwrap();
+
+    let files = diff::load(root, &[], true, 3).unwrap();
+    let idx = |p: &str| files.iter().position(|f| f.path == p).unwrap();
+    let (a, new) = (idx("a.txt"), idx("new.rs"));
+    let mut r = Review::new(files);
+    r.decide(a, 0, Decision::Accept);
+    r.decide(a, 1, Decision::Improve);
+    r.decide(new, 0, Decision::Improve);
+    r.comments.insert((a, 1, None), "use an index instead".into());
+    assert_eq!(r.counts(), (1, 2, 0));
+    assert_eq!(r.improve_count(), 2);
+
+    let out = apply::write(root, &r, true).unwrap();
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!((out.staged, out.reverted), (1, 0));
+    // The accepted hunk is staged; the one to improve is still in the working tree, unstaged.
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), edited);
+    assert!(git(root, &["diff", "--cached"]).contains("+line TWO"));
+    assert!(!git(root, &["diff", "--cached"]).contains("slow loop"));
+    assert!(git(root, &["diff"]).contains("+slow loop"));
+    assert!(root.join("new.rs").exists(), "a new file to improve is not trashed");
+    assert!(!root.join(".revu/trash").exists());
+
+    let fb = fs::read_to_string(&out.feedback).unwrap();
+    assert!(fb.contains("1 accepted, 2 rejected (2 to improve), 0 pending"), "{fb}");
+    assert!(fb.contains("## Changes to improve (left in place)"), "{fb}");
+    assert!(fb.contains("**Reviewer:** use an index instead") && fb.contains("+slow loop"), "{fb}");
+    assert!(fb.contains("`new.rs` — new file") && fb.contains("_No note given"), "{fb}");
+    assert!(!fb.contains("## Rejected changes"), "{fb}");
+
+    let st = revu::state::load(root).unwrap().unwrap();
+    assert_eq!((st.rejected, st.improve), (2, 2));
+    assert!(st.items.iter().all(|t| t.ends_with("to improve")), "{:?}", st.items);
+    assert!(st.comments.iter().any(|c| c.body.starts_with("**To improve.** use an index")), "{:?}", st.comments);
+    let doc = revu::export::document(root, None).unwrap();
+    assert_eq!(doc.counts.improve, 2);
+}

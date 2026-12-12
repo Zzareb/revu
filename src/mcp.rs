@@ -42,7 +42,7 @@ fn tools() -> Vec<Value> {
                 "inputSchema": { "type": "object", "properties": { "diff": prop("boolean", "Include each hunk's diff"), "base": base_prop() } } }),
         json!({ "name": "show_hunks", "description": "The diff of the given hunks.", "inputSchema": sel }),
         json!({ "name": "accept", "description": "Stage the given hunks (with base: approve them, nothing changes).", "inputSchema": sel }),
-        json!({ "name": "reject", "description": "Revert the given hunks (backed up in .revu/; `revu undo` puts them back).", "inputSchema": sel }),
+        json!({ "name": "reject", "description": "Reject and discard: revert the given hunks (backed up in .revu/; `revu undo` puts them back). Changes a person rejects to improve are left in place and listed in feedback.", "inputSchema": sel }),
         json!({ "name": "annotate", "description": "Explain a hunk to the reviewer; shown above it until its lines change. Empty text removes the note.",
                 "inputSchema": { "type": "object", "required": ["id", "text"], "properties": { "id": prop("string", "Hunk id"), "text": prop("string", "One sentence: why this change") } } }),
         json!({ "name": "feedback", "description": "The open review: decisions, comments and numbered items to address, with its id.",

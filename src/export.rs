@@ -53,8 +53,11 @@ pub struct Generator {
 #[derive(Serialize)]
 pub struct Counts {
     pub accepted: usize,
+    /// Every rejected hunk: discarded ones and those to improve.
     pub rejected: usize,
     pub pending: usize,
+    /// Of the rejected hunks, those left in place for the agent to improve.
+    pub improve: usize,
 }
 
 #[derive(Serialize)]
@@ -101,7 +104,7 @@ fn build(root: &Path, st: &ReviewState, status: String, markdown: String) -> Doc
         done_at: st.done_at,
         applied: st.applied,
         base: st.base.clone(),
-        counts: Counts { accepted: st.accepted, rejected: st.rejected, pending: st.pending },
+        counts: Counts { accepted: st.accepted, rejected: st.rejected, pending: st.pending, improve: st.improve },
         note: st.note.clone(),
         items: st
             .items
@@ -374,6 +377,9 @@ pub fn html(doc: &Document) -> String {
     let c = &doc.counts;
     let _ = writeln!(s, "<span class=\"badge ok\">✓ {} accepted</span>", c.accepted);
     let _ = writeln!(s, "<span class=\"badge no\">✗ {} rejected</span>", c.rejected);
+    if c.improve > 0 {
+        let _ = writeln!(s, "<span class=\"badge\">↻ {} to improve</span>", c.improve);
+    }
     let _ = writeln!(s, "<span class=\"badge\">○ {} pending</span>", c.pending);
     if !doc.items.is_empty() {
         let answered = doc.items.iter().filter(|i| i.reply.is_some()).count();

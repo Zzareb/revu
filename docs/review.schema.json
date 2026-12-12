@@ -48,15 +48,16 @@
       "required": ["accepted", "rejected", "pending"],
       "properties": {
         "accepted": { "type": "integer", "minimum": 0 },
-        "rejected": { "type": "integer", "minimum": 0 },
-        "pending": { "type": "integer", "minimum": 0 }
+        "rejected": { "type": "integer", "minimum": 0, "description": "Every rejected hunk: discarded ones and those to improve." },
+        "pending": { "type": "integer", "minimum": 0 },
+        "improve": { "type": "integer", "minimum": 0, "description": "Of the rejected hunks, those left in place (not reverted) for the agent to improve. Absent before revu 0.9." }
       },
       "description": "Hunk counts."
     },
     "note": { "type": "string", "description": "The reviewer's overall note (empty when none)." },
     "items": {
       "type": "array",
-      "description": "The numbered items of the review (overall note, rejected changes, comments on kept changes) that the agent answers with `revu reply <number>`.",
+      "description": "The numbered items of the review (overall note, rejected changes, changes to improve, comments on kept changes) that the agent answers with `revu reply <number>`.",
       "items": {
         "type": "object",
         "required": ["number", "title", "reply"],
@@ -69,7 +70,7 @@
     },
     "comments": {
       "type": "array",
-      "description": "Line comments, located like a code host wants them. Comments on rejected hunks start with **Rejected.**",
+      "description": "Line comments, located like a code host wants them. Comments on rejected hunks start with **Rejected.**, on hunks to improve with **To improve.**",
       "items": {
         "type": "object",
         "required": ["path", "side", "line", "body"],
