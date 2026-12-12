@@ -6,6 +6,9 @@
 - `revu web`: **Preview** (`p`) opens the decisions so far in a new tab as a page for people: counts, the overall
   note, the files with their status, then the hunks with changes requested, the undecided ones (with comments and
   diffs) and the accepted ones. Nothing is written, and there is no wording meant for the agent.
+- `revu web`: line buttons for the mouse. Hovering a diff line shows ✓ ✗ ○ ↻ 💬 (accept, reject, reset, improve, comment) for
+  that line, or for the selected lines when it is one of them; dragging over line numbers selects lines. `b` hides
+  them (remembered by the browser).
 - `revu web`: **Back to files** (`f` or `Esc`) after a written review or the past reviews.
 
 ### Fixed
