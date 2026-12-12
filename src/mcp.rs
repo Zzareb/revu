@@ -1,12 +1,14 @@
 //! `revu mcp`: a Model Context Protocol server on stdin/stdout, so agents call
-//! revu as tools instead of parsing terminal output. Each tool runs the matching
-//! `revu ... --json` command in the server's working directory and returns its
-//! output.
+//! revu as tools instead of parsing terminal output. Each tool calls the same
+//! core as the matching `revu ... --json` command (see `ops`), in this process
+//! and in the server's working directory, and returns the same JSON.
 
+use crate::diff;
+use crate::ops::{self, Ctx, Outcome, Selection};
+use crate::review::Decision;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
 
 const PROTOCOL: &str = "2025-06-18";
 
@@ -56,67 +58,65 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
     v[key].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
-/// The `revu` arguments for a tool call.
-fn command(name: &str, a: &Value) -> std::result::Result<Vec<String>, String> {
-    let s = |k: &str| a[k].as_str().map(str::to_string);
-    let mut args: Vec<String> = match name {
-        "status" => vec!["status".into()],
-        "list_hunks" => {
-            let mut v = vec!["list".to_string()];
-            if a["diff"].as_bool() == Some(true) {
-                v.push("--diff".into());
-            }
-            v
-        }
-        "show_hunks" | "accept" | "reject" => {
-            let cmd = match name {
-                "show_hunks" => "show",
-                n => n,
-            };
-            let mut v = vec![cmd.to_string()];
-            v.extend(strings(a, "ids"));
-            for f in strings(a, "files") {
-                v.extend(["--file".to_string(), f]);
-            }
-            if a["all"].as_bool() == Some(true) {
-                v.push("--all".into());
-            }
-            v
-        }
-        "annotate" => vec!["annotate".into(), s("id").ok_or("id is required")?, s("text").unwrap_or_default()],
-        "feedback" => vec!["feedback".into()],
-        "reply" => {
-            let n = a["item"].as_u64().ok_or("item is required")?;
-            vec!["reply".into(), n.to_string(), s("text").ok_or("text is required")?]
-        }
-        "done" => vec!["feedback".into(), "--done".into(), s("id").ok_or("id is required")?],
-        other => return Err(format!("unknown tool {other:?}")),
-    };
-    if let Some(b) = s("base") {
-        args.extend(["--base".into(), b]);
-    }
-    args.push("--json".into());
-    Ok(args)
+/// The selection of a tool call: hunk ids, whole files, or everything.
+fn selection(a: &Value) -> Selection {
+    Selection { ids: strings(a, "ids"), files: strings(a, "files"), all: a["all"].as_bool() == Some(true) }
 }
 
-fn call(exe: &PathBuf, name: &str, a: &Value) -> Value {
-    let args = match command(name, a) {
-        Ok(a) => a,
-        Err(e) => return json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
-    };
-    match std::process::Command::new(exe).args(&args).output() {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let text = [stdout, stderr].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
-            json!({ "content": [{ "type": "text", "text": text }], "isError": !out.status.success() })
-        }
-        Err(e) => json!({ "content": [{ "type": "text", "text": format!("running revu: {e}") }], "isError": true }),
+/// Run one tool in this process, in the repository of the working directory.
+fn run(name: &str, a: &Value) -> Result<Outcome> {
+    let s = |k: &str| a[k].as_str().map(str::to_string);
+    let missing = |k: &str| Ok(Outcome::err(1, format!("{k} is required")));
+    if !matches!(
+        name,
+        "status" | "list_hunks" | "show_hunks" | "accept" | "reject" | "annotate" | "feedback" | "reply" | "done"
+    ) {
+        return Ok(Outcome::err(1, format!("unknown tool {name:?}")));
     }
+    let ctx = Ctx::open(s("base").as_deref())?;
+    let root = &ctx.root;
+    // Reading and answering the review works during a merge; looking at or changing hunks does not.
+    let conflicts = if matches!(name, "status" | "feedback" | "reply" | "done") {
+        diff::unmerged(root)?
+    } else {
+        ctx.check_conflicts()?
+    };
+    let notes = || crate::notes::load(root);
+    Ok(match name {
+        "status" => Outcome::ok(ops::status(root, &ctx.files()?, ctx.base.as_ref(), &conflicts)?),
+        "list_hunks" => Outcome::ok(ops::list(&ctx.files()?, a["diff"].as_bool() == Some(true), &notes())),
+        "show_hunks" => ops::show(&ctx.files()?, &selection(a), &notes()),
+        "accept" | "reject" => {
+            let d = if name == "accept" { Decision::Accept } else { Decision::Reject };
+            ops::decide(root, ctx.files()?, &selection(a), d, ctx.base.clone())?
+        }
+        "annotate" => match s("id") {
+            Some(id) => ops::annotate(root, &ctx.files()?, &id, &s("text").unwrap_or_default())?,
+            None => return missing("id"),
+        },
+        "feedback" => Outcome::ok(ops::feedback(root)?),
+        "reply" => match (a["item"].as_u64(), s("text")) {
+            (Some(n), Some(text)) => ops::reply(root, n as usize, &text, None)?,
+            (None, _) => return missing("item"),
+            _ => return missing("text"),
+        },
+        _ => match s("id") {
+            Some(id) => ops::done(root, Some(id.as_str()).filter(|s| !s.is_empty()))?,
+            None => return missing("id"),
+        },
+    })
+}
+
+fn call(name: &str, a: &Value) -> Value {
+    let (text, failed) = match run(name, a) {
+        Ok(o) => (serde_json::to_string_pretty(&o.value).expect("json"), o.code != 0),
+        Err(e) => (format!("revu: {e:#}"), true),
+    };
+    json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
 }
 
 /// Answer one JSON-RPC message; `None` for notifications.
-pub fn handle(exe: &PathBuf, msg: &Value) -> Option<Value> {
+pub fn handle(msg: &Value) -> Option<Value> {
     let id = msg.get("id")?.clone();
     let method = msg["method"].as_str().unwrap_or_default();
     let result = match method {
@@ -131,7 +131,7 @@ pub fn handle(exe: &PathBuf, msg: &Value) -> Option<Value> {
         "tools/list" => json!({ "tools": tools() }),
         "tools/call" => {
             let p = &msg["params"];
-            call(exe, p["name"].as_str().unwrap_or_default(), &p["arguments"])
+            call(p["name"].as_str().unwrap_or_default(), &p["arguments"])
         }
         _ => {
             return Some(json!({ "jsonrpc": "2.0", "id": id,
@@ -143,7 +143,6 @@ pub fn handle(exe: &PathBuf, msg: &Value) -> Option<Value> {
 
 /// Serve until stdin closes.
 pub fn serve() -> Result<()> {
-    let exe = std::env::current_exe()?;
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -152,7 +151,7 @@ pub fn serve() -> Result<()> {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => handle(&exe, &msg),
+            Ok(msg) => handle(&msg),
             Err(e) => {
                 Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } }))
             }
