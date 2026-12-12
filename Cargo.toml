@@ -1,6 +1,6 @@
 [package]
 name = "revu"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 rust-version = "1.88"
 description = "Review AI-generated code changes hunk by hunk in your terminal, then hand feedback back to the agent"
