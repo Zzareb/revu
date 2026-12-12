@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Zzareb/revu/main/docs/review.schema.json",
+  "title": "revu review",
+  "description": "A review written with revu, as printed by `revu export --format json`. schema_version changes only when a field is removed or changes meaning; new fields may appear in any version, so ignore fields you do not know.",
+  "type": "object",
+  "required": [
+    "$schema",
+    "schema_version",
+    "generator",
+    "id",
+    "status",
+    "created",
+    "created_at",
+    "done_at",
+    "applied",
+    "base",
+    "counts",
+    "note",
+    "items",
+    "comments",
+    "files",
+    "markdown"
+  ],
+  "properties": {
+    "$schema": { "type": "string", "description": "URL of this schema." },
+    "schema_version": { "const": 1 },
+    "generator": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "const": "revu" },
+        "version": { "type": "string", "description": "Version of revu that exported the review." }
+      }
+    },
+    "id": { "type": "string", "description": "Review id, as `revu history` and `revu feedback --id` use it." },
+    "status": {
+      "enum": ["open", "stale", "done", "replaced"],
+      "description": "open: waiting for the agent. stale: open, but files changed since it was written. done: closed with `revu feedback --done`. replaced: a newer review was written while this one was open."
+    },
+    "created": { "type": "integer", "minimum": 0, "description": "When the review was written, in Unix seconds." },
+    "created_at": { "type": "string", "format": "date-time", "description": "The same time, RFC 3339 in UTC." },
+    "done_at": { "type": ["integer", "null"], "minimum": 0, "description": "When it was marked done, in Unix seconds." },
+    "applied": { "type": "boolean", "description": "Whether accepted and rejected hunks were applied to the repository (false for review-only modes)." },
+    "base": { "type": ["string", "null"], "description": "Base branch of a branch review (`revu --base`)." },
+    "counts": {
+      "type": "object",
+      "required": ["accepted", "rejected", "pending"],
+      "properties": {
+        "accepted": { "type": "integer", "minimum": 0 },
+        "rejected": { "type": "integer", "minimum": 0 },
+        "pending": { "type": "integer", "minimum": 0 }
+      },
+      "description": "Hunk counts."
+    },
+    "note": { "type": "string", "description": "The reviewer's overall note (empty when none)." },
+    "items": {
+      "type": "array",
+      "description": "The numbered items of the review (overall note, rejected changes, comments on kept changes) that the agent answers with `revu reply <number>`.",
+      "items": {
+        "type": "object",
+        "required": ["number", "title", "reply"],
+        "properties": {
+          "number": { "type": "integer", "minimum": 1 },
+          "title": { "type": "string" },
+          "reply": { "type": ["string", "null"], "description": "The agent's answer, if any." }
+        }
+      }
+    },
+    "comments": {
+      "type": "array",
+      "description": "Line comments, located like a code host wants them. Comments on rejected hunks start with **Rejected.**",
+      "items": {
+        "type": "object",
+        "required": ["path", "side", "line", "body"],
+        "properties": {
+          "path": { "type": "string", "description": "Path relative to the repository root." },
+          "side": { "enum": ["LEFT", "RIGHT"], "description": "LEFT: old line numbers. RIGHT: new line numbers." },
+          "line": { "type": "integer", "minimum": 1, "description": "Last line the comment covers." },
+          "start_line": { "type": "integer", "minimum": 1, "description": "First line, for comments on several lines." },
+          "body": { "type": "string" }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "description": "Every file the review covered.",
+      "items": {
+        "type": "object",
+        "required": ["path", "changed_since"],
+        "properties": {
+          "path": { "type": "string" },
+          "changed_since": { "type": "boolean", "description": "Whether the file changed after the review was written." }
+        }
+      }
+    },
+    "markdown": { "type": "string", "description": "The full feedback, as `revu feedback` shows it to the agent." }
+  }
+}
