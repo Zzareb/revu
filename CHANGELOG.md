@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.1
+## Unreleased
 
 ### Added
 - Reject to improve: `m` rejects a hunk but leaves it in the working tree, unstaged, and asks for a note (`M`: the
@@ -9,6 +9,8 @@
   it again. `r` still rejects and discards (reverts). Also in `revu web` (Improve, Save and improve, `m` `M`), in the
   draft, the HTML/JSON export (`counts.improve`, comments flagged **To improve.**), `revu status` and the JSON of
   `revu status` / `revu web`.
+
+## 0.8.1
 
 ### Fixed
 - Two revu commands computing the working tree's fingerprint at once (the `revu web` watcher, the agent's
