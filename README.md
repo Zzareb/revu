@@ -209,15 +209,19 @@ merge-base), so anything `main` gained since then stays out of the way. Any bran
 | `j` `k` / arrows | move line |
 | `ctrl-d` `ctrl-u` | half page |
 | `n` `N` | next / previous hunk |
+| `>` `<` | next / previous pending hunk |
+| `}` `{` | next / previous comment |
 | `J` `K` / `→` `←` | next / previous file |
 | `Tab` | focus the file list: `j`/`k` pick a file, `a`/`r` accept/reject it whole, `Enter` back to the diff |
 | `a` / `r` | accept / reject hunk, jump to next pending |
 | `A` / `R` | accept / reject whole file (in the file list: every file of its directory; `U` resets them) |
-| `ctrl-a` / `ctrl-r` | accept / reject the rest of the file: its pending hunks that have no comment (comment one hunk, then `ctrl-a` keeps the others) |
+| `ctrl-a` / `ctrl-r` | accept / reject the rest of the file: its pending hunks that have no comment (comment one hunk, then `ctrl-a` keeps the others). In the file list: the rest of every listed file (use `/` to filter them first). In a `/` search: every pending hunk whose added or removed lines contain the text |
+| `z` | undo the last decision or comment change (repeatable) |
 | `+` / `-` | show 5 more / fewer lines of the file around the hunk |
 | `u` | reset hunk to pending |
 | `v` | select lines: then `a` / `r` / `u` decide only them, `c` comments on them, `Esc` cancels |
 | `c` | comment on the line (on the `@@` line: the whole hunk) |
+| `alt-Enter` | in a comment: save it and reject the hunk (or the selected lines) |
 | `x` | delete comment |
 | `C` | overall note for the agent |
 | `/` | search (in the file list: filter files) |
