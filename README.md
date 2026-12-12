@@ -332,6 +332,28 @@ icons = "ascii"
 
 The GIFs above use JetBrains Mono and the OneHalfDark theme.
 
+## Reviewing in the browser (preview)
+
+`revu web` serves the review on `127.0.0.1` and opens your browser. It is being built in steps; this version lists
+the changed files, and the full review (diff, accept, reject, comments) comes next.
+
+```bash
+revu web                     # a free port on 127.0.0.1, opens the browser
+revu web --base main         # a branch review, as with the TUI
+revu web --port 7420 --no-open   # fixed port, print the link only (SSH: forward the port)
+```
+
+The link printed at start works once, for 60 seconds: the page swaps it for a session token held only in memory,
+sent with every request. The server answers only to `localhost` or an IP address with its own port (no domain names,
+which stops DNS rebinding), refuses requests from other sites, and sends a strict Content-Security-Policy.
+
+`--host <ip>` listens elsewhere. Anything but a loopback address needs `--allow-remote` too and prints a warning:
+traffic is plain HTTP, so anyone on that network can read the diff and the token. Defaults can go under `[web]`
+(`host`, `port`, `allow_remote`) in `~/.config/revu/config.toml`; `[web]` in a repository's `.revu.toml` is ignored,
+so a change under review cannot open the server to the network.
+
+`cargo install --no-default-features` builds revu without the web server.
+
 ## Using revu from agents
 
 Every command is non-interactive and takes `--json`. `revu guide` prints these instructions for agents.

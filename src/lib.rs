@@ -17,3 +17,5 @@ pub mod stamp;
 pub mod state;
 pub mod ui;
 pub mod undo;
+#[cfg(feature = "web")]
+pub mod web;
