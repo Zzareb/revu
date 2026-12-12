@@ -189,15 +189,27 @@ impl Review {
     /// Decide every still pending hunk of a file that has no comment, leaving the hunks already decided and the
     /// commented ones as they are. Returns how many hunks were decided.
     pub fn decide_rest(&mut self, file: usize, d: Decision) -> usize {
+        self.decide_rest_if(file, d, |_| true)
+    }
+
+    /// Like `decide_rest`, for the hunks `keep` returns true for.
+    pub fn decide_rest_if(&mut self, file: usize, d: Decision, keep: impl Fn(&crate::diff::Hunk) -> bool) -> usize {
         if self.files[file].whole_file() {
-            if self.decisions[file].iter().all(|x| *x == Decision::Pending) && !self.has_comment(file, 0) {
+            if self.decisions[file].iter().all(|x| *x == Decision::Pending)
+                && !self.has_comment(file, 0)
+                && self.files[file].hunks.iter().any(&keep)
+            {
                 self.decide_file(file, d);
                 return 1;
             }
             return 0;
         }
         let rest: Vec<usize> = (0..self.decisions[file].len())
-            .filter(|&h| self.decisions[file][h] == Decision::Pending && !self.has_comment(file, h))
+            .filter(|&h| {
+                self.decisions[file][h] == Decision::Pending
+                    && !self.has_comment(file, h)
+                    && keep(&self.files[file].hunks[h])
+            })
             .collect();
         rest.iter().for_each(|&h| self.decide(file, h, d));
         rest.len()
