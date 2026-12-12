@@ -1,6 +1,6 @@
 [package]
 name = "revu"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Review AI-generated code changes hunk by hunk in your terminal, then hand feedback back to the agent"
@@ -23,7 +23,7 @@ unicode-width = "0.2"
 # `revu web` (the local web UI). `cargo install --no-default-features` builds revu without it.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 getrandom = { version = "0.4", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "signal", "macros"], optional = true }
 
 [features]
 default = ["web"]

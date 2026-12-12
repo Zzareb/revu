@@ -332,14 +332,20 @@ icons = "ascii"
 
 The GIFs above use JetBrains Mono and the OneHalfDark theme.
 
-## Reviewing in the browser (preview)
+## Reviewing in the browser
+
+![revu web: a hunk with the agent's note and a comment on a removed line](docs/gifs/web.png)
 
 `revu web` serves the review on `127.0.0.1` and opens your browser. It is the same review as the TUI: accept or
 reject hunks (or selected lines: click a line number, shift-click to extend), comment on a hunk or on lines, leave an
 overall note, undo, then **Write review**, which applies it and hands the feedback to the agent exactly like `w` in
 the TUI. Decisions change nothing on disk until then; they are kept as a draft shared with the TUI, so closing the tab
 loses nothing. Press `?` for the keys (`a` `r` `u` `A` `R` `c` `C` `z` `n` `N` `J` `K` `>` `L` `w`, ctrl-a / ctrl-r
-for the rest of the file).
+for the rest of the file, `s` side by side, `t` next color theme, `i` past reviews with the agent's replies, Reopen
+and **Copy report**, which copies the review as Markdown to paste anywhere).
+
+While the page is open it watches the working tree like `revu --watch`: when the agent edits files a banner offers
+to reload. The server stops on Ctrl-C, or after 30 minutes without the page open.
 
 Only one interactive review runs per repository: while `revu web` serves, `revu` (the TUI) refuses to start, and
 the other way round. If the agent edits a file you are deciding on, revu refuses the decision and asks you to
