@@ -17,12 +17,14 @@ struct Icons {
     no: &'static str,
     todo: &'static str,
     mixed: &'static str,
+    /// Rejected to improve: kept in place for the agent to revise.
+    fix: &'static str,
     wrap: &'static str,
     note: &'static str,
 }
 
-const UNICODE: Icons = Icons { ok: "✓", no: "✗", todo: "○", mixed: "◐", wrap: "↪", note: "✎" };
-const ASCII: Icons = Icons { ok: "+", no: "x", todo: "-", mixed: "~", wrap: ">", note: "*" };
+const UNICODE: Icons = Icons { ok: "✓", no: "✗", todo: "○", mixed: "◐", fix: "↻", wrap: "↪", note: "✎" };
+const ASCII: Icons = Icons { ok: "+", no: "x", todo: "-", mixed: "~", fix: "!", wrap: ">", note: "*" };
 
 #[derive(Clone, Copy)]
 struct Palette {
@@ -209,6 +211,7 @@ fn file_entry(app: &App, pal: Palette, i: usize, inner_w: usize, tree: bool) -> 
     let (icon, color) = match app.review.file_status(i) {
         FileStatus::Accepted => (pal.icons.ok, pal.add_fg),
         FileStatus::Rejected => (pal.icons.no, pal.del_fg),
+        FileStatus::Improve => (pal.icons.fix, pal.warn),
         FileStatus::Mixed => (pal.icons.mixed, pal.warn),
         FileStatus::Pending => (pal.icons.todo, pal.dim),
     };
@@ -314,6 +317,10 @@ fn badge(pal: Palette, d: Decision) -> Span<'static> {
         Decision::Reject => Span::styled(
             format!(" {} REJECTED ", pal.icons.no),
             Style::new().fg(pal.ink).bg(pal.del_fg).add_modifier(Modifier::BOLD),
+        ),
+        Decision::Improve => Span::styled(
+            format!(" {} TO IMPROVE ", pal.icons.fix),
+            Style::new().fg(pal.ink).bg(pal.warn).add_modifier(Modifier::BOLD),
         ),
         Decision::Mixed => Span::styled(
             format!(" {} BY LINE ", pal.icons.mixed),
@@ -683,6 +690,7 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
                     ("j/k", "pick file"),
                     ("a", "accept file"),
                     ("r", "reject file"),
+                    ("m", "improve file"),
                     ("u", "undo"),
                     ("Enter/Tab", "back to diff"),
                     ("w", "write"),
@@ -694,6 +702,7 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
                 &[
                     ("a", "accept"),
                     ("r", "reject"),
+                    ("m", "improve"),
                     ("u", "undo"),
                     ("v", "select lines"),
                     ("c", "comment"),
@@ -710,6 +719,11 @@ fn bottom_bar(f: &mut Frame, app: &App, pal: Palette, area: Rect) {
         },
         Mode::Comment(_) | Mode::Note | Mode::Search | Mode::Filter => {
             let (icon, target, hint) = match &app.mode {
+                Mode::Comment(k) if app.review.decisions[k.0][k.1] == Decision::Improve => (
+                    pal.icons.fix,
+                    format!("what to improve in {}", app.comment_target_label(*k)),
+                    "  Enter save · Esc cancel",
+                ),
                 Mode::Comment(k) => (pal.icons.note, app.comment_target_label(*k), "  Enter save · Esc cancel"),
                 Mode::Search => ("/", "search lines".to_string(), "  Enter find · Esc cancel"),
                 Mode::Filter => ("/", "filter files".to_string(), "  Enter apply · Esc clear"),

@@ -41,10 +41,13 @@ file is usually three hunks, and revu lets you keep or undo each one separately.
 ## The loop
 
 1. Your agent edits your code.
-2. In another terminal pane, run `revu`. Step through every hunk: **a** accept, **r** reject, **c** comment on a line.
+2. In another terminal pane, run `revu`. Step through every hunk: **a** accept, **r** reject, **m** reject to improve,
+   **c** comment on a line.
 3. Press **w**:
    - accepted hunks are **staged**,
    - rejected hunks are **reverted** in the working tree (new files go to `.revu/trash/`),
+   - hunks **to improve** stay in the working tree, unstaged, with your note: the agent edits the code that is there
+     instead of writing it again (use it when the idea is right but the code needs work),
    - your notes become the **open review**, written for an agent.
 4. Tell the agent to act on it:
    - Claude Code: **`/revu:feedback`**
@@ -214,7 +217,8 @@ merge-base), so anything `main` gained since then stays out of the way. Any bran
 | `J` `K` / `→` `←` | next / previous file |
 | `Tab` | focus the file list: `j`/`k` pick a file, `a`/`r` accept/reject it whole, `Enter` back to the diff |
 | `a` / `r` | accept / reject hunk, jump to next pending |
-| `A` / `R` | accept / reject whole file (in the file list: every file of its directory; `U` resets them) |
+| `m` | reject to improve: the hunk stays as it is (not reverted, not staged) and the review asks the agent to revise it; opens a comment on the hunk to say what to change. Always the whole hunk |
+| `A` / `R` / `M` | accept / reject / improve whole file (in the file list: `a` `r` `m` the file, `A` `R` `M` every file of its directory; `U` resets them) |
 | `ctrl-a` / `ctrl-r` | accept / reject the rest of the file: its pending hunks that have no comment (comment one hunk, then `ctrl-a` keeps the others). In the file list: the rest of every listed file (use `/` to filter them first). In a `/` search: every pending hunk whose added or removed lines contain the text |
 | `z` | undo the last decision or comment change (repeatable) |
 | `+` / `-` | show 5 more / fewer lines of the file around the hunk |

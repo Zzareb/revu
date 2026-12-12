@@ -9,7 +9,11 @@ use std::path::Path;
 pub enum Decision {
     Pending,
     Accept,
+    /// Reject and discard: the change is reverted when the review is written.
     Reject,
+    /// Reject and improve: the change stays in the working tree, unstaged, and
+    /// the review asks the agent to revise it. Always a whole-hunk decision.
+    Improve,
     /// Some lines accepted or rejected and others not: see `Review::lines`.
     Mixed,
 }
@@ -22,6 +26,7 @@ pub enum FileStatus {
     Pending,
     Accepted,
     Rejected,
+    Improve,
     Mixed,
 }
 
@@ -63,19 +68,15 @@ impl Review {
         self.stamps = stamp::take_all(root, self.files.iter().map(|f| f.path.as_str()));
     }
 
-    /// (accepted, rejected, pending) hunk counts. A hunk decided line by line
-    /// counts as pending while any of its changed lines is, else as rejected
-    /// when any line is rejected, else as accepted.
+    /// (accepted, rejected, pending) hunk counts; `rejected` covers both
+    /// discarded and to-improve hunks (`improve_count` tells them apart). A hunk
+    /// decided line by line counts as pending while any of its changed lines
+    /// is, else as rejected when any line is rejected, else as accepted.
     pub fn counts(&self) -> (usize, usize, usize) {
         let mut c = (0, 0, 0);
-        for (f, ds) in self.decisions.iter().enumerate() {
-            for (h, d) in ds.iter().enumerate() {
-                match self.summary(f, h, *d) {
-                    Decision::Accept => c.0 += 1,
-                    Decision::Reject => c.1 += 1,
-                    _ => c.2 += 1,
-                }
-            }
+        for f in 0..self.files.len() {
+            let x = self.counts_for(f);
+            c = (c.0 + x.0, c.1 + x.1, c.2 + x.2);
         }
         c
     }
@@ -86,11 +87,16 @@ impl Review {
         for (h, d) in self.decisions[f].iter().enumerate() {
             match self.summary(f, h, *d) {
                 Decision::Accept => c.0 += 1,
-                Decision::Reject => c.1 += 1,
+                Decision::Reject | Decision::Improve => c.1 += 1,
                 _ => c.2 += 1,
             }
         }
         c
+    }
+
+    /// How many hunks are rejected to improve (kept in place for the agent).
+    pub fn improve_count(&self) -> usize {
+        self.decisions.iter().flatten().filter(|d| **d == Decision::Improve).count()
     }
 
     fn summary(&self, f: usize, h: usize, d: Decision) -> Decision {
@@ -133,8 +139,9 @@ impl Review {
     }
 
     /// Decide lines `from..=to` of a hunk. Whole-file changes are decided as a whole.
+    /// "Improve" always applies to the whole hunk.
     pub fn decide_lines(&mut self, f: usize, h: usize, from: usize, to: usize, d: Decision) {
-        if !self.splittable(f) {
+        if !self.splittable(f) || d == Decision::Improve {
             return self.decide(f, h, d);
         }
         let mut ds = self.line_decisions(f, h);
@@ -230,6 +237,8 @@ impl Review {
             FileStatus::Accepted
         } else if ds.iter().all(|d| *d == Decision::Reject) {
             FileStatus::Rejected
+        } else if ds.iter().all(|d| *d == Decision::Improve) {
+            FileStatus::Improve
         } else if ds.iter().all(|d| *d == Decision::Pending) {
             FileStatus::Pending
         } else {

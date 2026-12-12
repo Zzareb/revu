@@ -1,12 +1,12 @@
 :root {
   --bg: #282c34; --fg: #dcdfe4; --dim: #8b929e; --line: #2f343d; --sel: #3e4451; --accent: #61afef;
-  --add: #98c379; --del: #e06c75;
+  --add: #98c379; --del: #e06c75; --warn: #e5c07b;
   --add-bg: rgba(152, 195, 121, 0.12); --del-bg: rgba(224, 108, 117, 0.12);
   --add-hl: rgba(152, 195, 121, 0.32); --del-hl: rgba(224, 108, 117, 0.32);
   color-scheme: dark;
 }
 :root.light {
-  --add: #3f8f3a; --del: #c8414a;
+  --add: #3f8f3a; --del: #c8414a; --warn: #9a6a00;
   --add-bg: rgba(80, 161, 79, 0.12); --del-bg: rgba(228, 86, 73, 0.10);
   --add-hl: rgba(80, 161, 79, 0.30); --del-hl: rgba(228, 86, 73, 0.28);
 }
@@ -54,6 +54,7 @@ dialog#help dt { color: var(--accent); } dialog#help dd { margin: 0; }
 #bar .spacer { flex: 1; }
 #counts .acc, .mark.accepted, .mark.accept { color: var(--add); }
 #counts .rej, .mark.rejected, .mark.reject { color: var(--del); }
+#counts .imp, .mark.improve { color: var(--warn); }
 .mark.mixed { color: var(--accent); } .mark.pending { color: var(--dim); }
 #files .mark { width: 1.2ch; }
 .btn { font: inherit; font-size: 12px; padding: 1px 8px; border-radius: 4px; cursor: pointer;
@@ -61,13 +62,14 @@ dialog#help dt { color: var(--accent); } dialog#help dd { margin: 0; }
 .btn:hover:not(:disabled) { border-color: var(--accent); }
 .btn:disabled { opacity: 0.4; cursor: default; }
 .btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
-.btn.acc { color: var(--add); } .btn.rej { color: var(--del); }
+.btn.acc { color: var(--add); } .btn.rej { color: var(--del); } .btn.imp { color: var(--warn); }
 .link { font: inherit; background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0 0 0 8px; }
 .file-title { display: flex; gap: 8px; align-items: center; margin: 4px 0 12px; }
 .file-title h2 { font-size: 14px; margin: 0; flex: 1; }
 .hunk-head { align-items: center; }
 .hunk.d-accept { border-left: 4px solid var(--add); }
 .hunk.d-reject { border-left: 4px solid var(--del); }
+.hunk.d-improve { border-left: 4px solid var(--warn); }
 .hunk.d-mixed { border-left: 4px solid var(--accent); }
 .hunk.d-reject table.diff { opacity: 0.55; }
 tr.ld-reject td.code { text-decoration: line-through; opacity: 0.6; }
