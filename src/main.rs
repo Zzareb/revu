@@ -299,7 +299,8 @@ enum Cmd {
     /// --base works as for the reviewer.
     #[command(after_long_help = "Defaults can be set under [web] in ~/.config/revu/config.toml \
 (host, port, allow_remote), never in .revu.toml.\n\nExamples:\n  revu web\n  revu web --base main --port 7420\n  \
-revu web --no-open            print the link only (SSH, containers)")]
+revu web --no-open            print the link only (SSH, containers)\n\nA written review can be copied as Markdown or \
+opened in a new tab as JSON or HTML (Export JSON / Export HTML, as revu export --format).")]
     Web {
         /// Address to listen on (default 127.0.0.1). Not a loopback address: needs --allow-remote
         #[arg(long)]

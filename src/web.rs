@@ -13,6 +13,9 @@
 //!   JSON body, so another site cannot send one (no cookies, no CORS headers).
 //! - Responses carry a strict Content-Security-Policy and `nosniff`; the page
 //!   inserts every string from the repository as text, never as HTML.
+//! - Export (`POST /api/v1/reviews/{id}/export`) answers with a link holding a
+//!   fresh random code, not the token: `GET /export/{code}` serves that one review
+//!   as JSON or HTML for 10 minutes, read-only, so the browser can show it in a tab.
 
 use crate::diff::{FileDiff, LineKind};
 use crate::highlight::{self, Highlighter};
@@ -35,6 +38,11 @@ use std::time::{Duration, Instant};
 const LAUNCH_TTL: Duration = Duration::from_secs(60);
 /// The largest request body accepted.
 const BODY_LIMIT: usize = 1 << 20;
+/// How long an export link works.
+const EXPORT_TTL: Duration = Duration::from_secs(10 * 60);
+/// The exported HTML has its own inline stylesheet and no script.
+const EXPORT_CSP: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
@@ -124,6 +132,8 @@ struct Shared {
     token: String,
     /// The single-use launch code and when it was made; `None` once used.
     launch: Mutex<Option<(String, Instant)>>,
+    /// Export links: code -> (review id, html?, made at).
+    exports: Mutex<HashMap<String, (String, bool, Instant)>>,
     /// The working tree's fingerprint, refreshed every few seconds (for `/events`).
     tree: tokio::sync::watch::Receiver<String>,
     /// When the page last called the API.
@@ -176,10 +186,11 @@ async fn guard(State(s): State<St>, req: Request, next: Next) -> Response {
     if api {
         *s.seen.lock().expect("lock") = Instant::now();
     }
+    let export = path.starts_with("/export/");
     let mut res = next.run(req).await;
     let hs = res.headers_mut();
     for (k, v) in [
-        ("content-security-policy", CSP),
+        ("content-security-policy", if export { EXPORT_CSP } else { CSP }),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
         ("cross-origin-resource-policy", "same-origin"),
@@ -188,7 +199,7 @@ async fn guard(State(s): State<St>, req: Request, next: Next) -> Response {
     ] {
         hs.insert(k, HeaderValue::from_static(v));
     }
-    if api {
+    if api || export {
         hs.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     res
@@ -583,6 +594,45 @@ async fn reopen(State(s): State<St>, Path(id): Path<String>) -> Response {
     blocking(&s, move |s| outcome(ops::reopen(&s.ctx.root, &id)?)).await
 }
 
+/// `{"format": "json"|"html"}`: a link that shows review `id` exported (as `revu export`) in a new tab.
+async fn export_link(State(s): State<St>, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
+    let html = match b["format"].as_str() {
+        Some("json") => false,
+        Some("html") => true,
+        _ => return error(StatusCode::BAD_REQUEST, "bad_format", "format must be \"json\" or \"html\""),
+    };
+    let code = match token() {
+        Ok(c) => c,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &format!("{e:#}")),
+    };
+    let mut exports = s.exports.lock().expect("lock");
+    exports.retain(|_, (_, _, at)| at.elapsed() < EXPORT_TTL);
+    exports.insert(code.clone(), (id, html, Instant::now()));
+    Json(json!({ "url": format!("/export/{code}") })).into_response()
+}
+
+/// Serve an export link made by `export_link`.
+async fn export_page(State(s): State<St>, Path(code): Path<String>) -> Response {
+    let found = s.exports.lock().expect("lock").iter().find_map(|(c, (id, html, at))| {
+        (at.elapsed() < EXPORT_TTL && same(c.as_bytes(), code.as_bytes())).then(|| (id.clone(), *html))
+    });
+    let Some((id, html)) = found else {
+        return error(StatusCode::NOT_FOUND, "export_expired", "this export link expired: export again from revu web");
+    };
+    let s2 = s.clone();
+    let doc = match tokio::task::spawn_blocking(move || crate::export::document(&s2.ctx.root, Some(&id))).await {
+        Ok(Ok(d)) => d,
+        Ok(Err(e)) => return error(StatusCode::NOT_FOUND, "no_review", &format!("{e:#}")),
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "the request crashed"),
+    };
+    match html {
+        true => ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], crate::export::html(&doc)).into_response(),
+        false => {
+            ([(header::CONTENT_TYPE, "application/json; charset=utf-8")], crate::export::json(&doc)).into_response()
+        }
+    }
+}
+
 /// `{"name": ...}` sets the color theme, `{}` moves to the next one (the TUI's `t`).
 async fn theme(State(s): State<St>, Json(b): Json<Value>) -> Response {
     blocking(&s, move |s| {
@@ -626,6 +676,8 @@ fn router(s: St) -> Router {
         .route("/api/v1/reviews", get(reviews))
         .route("/api/v1/reviews/{id}", get(one_review))
         .route("/api/v1/reviews/{id}/reopen", post(reopen))
+        .route("/api/v1/reviews/{id}/export", post(export_link))
+        .route("/export/{code}", get(export_page))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "no such page") })
         .layer(middleware::from_fn_with_state(s.clone(), guard))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
@@ -740,6 +792,7 @@ pub fn serve(ctx: Ctx, opts: Options) -> Result<i32> {
         addr,
         token: token()?,
         launch,
+        exports: Mutex::new(HashMap::new()),
         tree,
         seen: Mutex::new(Instant::now()),
         stopping,

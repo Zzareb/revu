@@ -519,7 +519,7 @@ function showResult(r) {
   );
   if (r.review) {
     api(`reviews/${encodeURIComponent(r.review)}`)
-      .then((full) => actions.replaceChildren(copyButton(full.markdown), el("button", { type: "button", class: "btn", onclick: () => showReview(r.review) }, "Show the review")))
+      .then((full) => actions.replaceChildren(copyButton(full.markdown), ...exportButtons(r.review), el("button", { type: "button", class: "btn", onclick: () => showReview(r.review) }, "Show the review")))
       .catch(() => {});
   }
   state.data = null;
@@ -544,6 +544,26 @@ async function copy(text, what = "Report") {
 
 const copyButton = (text, label = "Copy report") =>
   el("button", { type: "button", class: "btn primary", title: "the review as Markdown, as the agent reads it", onclick: () => copy(text) }, label);
+
+/** Open review `id` exported as JSON or HTML in a new tab (a short-lived link, never the token). */
+async function exportTab(id, format) {
+  // Open the tab inside the click, before awaiting, so popup blockers allow it.
+  const tab = window.open("", "_blank");
+  if (!tab) return toast(`Popup blocked: allow popups for this page, or run revu export --format ${format}.`, true);
+  try {
+    const { url } = await api(`reviews/${encodeURIComponent(id)}/export`, "POST", { format });
+    tab.opener = null;
+    tab.location.href = url;
+  } catch (e) {
+    tab.close();
+    toast(`Export failed: ${e.message}`, true);
+  }
+}
+
+const exportButtons = (id) => [
+  el("button", { type: "button", class: "btn", title: "the review as JSON (revu export), in a new tab", onclick: () => exportTab(id, "json") }, "Export JSON"),
+  el("button", { type: "button", class: "btn", title: "the review as a standalone HTML page, in a new tab", onclick: () => exportTab(id, "html") }, "Export HTML"),
+];
 
 function ago(t) {
   const s = Math.max(0, Date.now() / 1000 - t);
@@ -604,6 +624,7 @@ async function showReview(id) {
         { class: "file-title" },
         el("h2", {}, `Review ${r.id} `, el("span", { class: "dim" }, `(${r.status}, ${ago(r.created)})`)),
         copyButton(r.markdown),
+        ...exportButtons(r.id),
         el("button", { type: "button", class: "btn", onclick: showHistory }, "All reviews"),
         r.status === "done" ? el("button", { type: "button", class: "btn", onclick: reopen }, "Reopen") : null,
       ),
@@ -681,7 +702,7 @@ const KEYS = [
     ],
   ],
   ["Comment", [["c", "comment on the hunk or the selected lines"], ["C", "overall note for the agent"]]],
-  ["View", [["s", "side by side / unified"], ["t", "next color theme"], ["i", "past reviews, replies, Copy report"]]],
+  ["View", [["s", "side by side / unified"], ["t", "next color theme"], ["i", "past reviews, replies, Copy report, Export"]]],
   ["Review", [["w", "write the review (apply and hand it to the agent)"], ["L", "reload from disk, keeping decisions"]]],
   ["Help", [["? F1", "this help"]]],
 ];
