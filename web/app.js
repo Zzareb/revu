@@ -95,7 +95,7 @@ function applyTheme(t) {
 }
 
 // What the page shows: the file list, the open file, the current hunk and a line selection.
-const state = { summary: null, file: -1, data: null, hunk: 0, sel: null, version: "", split: false, fp: "" };
+const state = { summary: null, file: -1, last: 0, lastHunk: 0, data: null, hunk: 0, sel: null, version: "", split: false, fp: "" };
 
 const MARK = { accepted: "✓", rejected: "✗", improve: "↻", mixed: "◐", pending: "○", accept: "✓", reject: "✗", pending_: "○" };
 
@@ -112,6 +112,34 @@ function setSummary(s) {
   );
   $("undo").disabled = !s.undo;
   renderFiles();
+  setButtons();
+}
+
+/** Write review works on the files only, and only with something to write. */
+function setButtons() {
+  const onFiles = state.file >= 0;
+  const dirty = !!state.summary?.dirty;
+  const w = $("submit");
+  w.disabled = !onFiles || !dirty;
+  w.title = !onFiles ? "w: back to the files first (f)" : dirty ? "w" : "w: nothing decided since the last review";
+  $("back").hidden = onFiles || !state.summary?.files.length;
+}
+
+/** Leave the files for another view (a written review, the past reviews). */
+function leaveFiles() {
+  if (state.file >= 0) [state.last, state.lastHunk] = [state.file, state.hunk];
+  state.data = null;
+  state.file = -1;
+  renderFiles();
+  setButtons();
+}
+
+/** Back to the files, where they were left. */
+function backToFiles() {
+  const n = state.summary?.files.length || 0;
+  if (!n) return message("No changes to review.");
+  const i = Math.min(state.last, n - 1);
+  return openFile(i, i === state.last ? state.lastHunk : 0);
 }
 
 function renderFiles() {
@@ -271,6 +299,7 @@ async function openFile(i, hunk = 0) {
   state.file = i;
   state.sel = null;
   renderFiles();
+  setButtons();
   try {
     state.data = await api(`files/${i}/hunks`);
     state.hunk = hunk === -1 ? state.data.hunks.length - 1 : hunk;
@@ -470,6 +499,7 @@ function reload() {
 }
 
 function confirmSubmit() {
+  if ($("submit").disabled) return toast($("submit").title.replace(/^w: /, "Write review: "));
   const s = state.summary;
   const d = $("editor");
   const go = async () => {
@@ -477,8 +507,8 @@ function confirmSubmit() {
     await guarded(async () => {
       const out = await api("submit", "POST", {});
       await resync();
-      showResult(out.result);
       setSummary(out.summary);
+      showResult(out.result);
     });
   };
   d.replaceChildren(
@@ -522,8 +552,7 @@ function showResult(r) {
       .then((full) => actions.replaceChildren(copyButton(full.markdown), ...exportButtons(r.review), el("button", { type: "button", class: "btn", onclick: () => showReview(r.review) }, "Show the review")))
       .catch(() => {});
   }
-  state.data = null;
-  state.file = -1;
+  leaveFiles();
 }
 
 /** Copy text to the clipboard (127.0.0.1 counts as a secure page, so the API is there). */
@@ -546,17 +575,24 @@ const copyButton = (text, label = "Copy report") =>
   el("button", { type: "button", class: "btn primary", title: "the review as Markdown, as the agent reads it", onclick: () => copy(text) }, label);
 
 /** Open review `id` exported as JSON or HTML in a new tab (a short-lived link, never the token). */
-async function exportTab(id, format) {
+const exportTab = (id, format) =>
+  linkTab(`reviews/${encodeURIComponent(id)}/export`, { format }, `run revu export --format ${format}`);
+
+/** The decisions so far as a page for people, in a new tab. Writes nothing. */
+const previewTab = () => linkTab("preview", {}, "or write the review and use Export HTML");
+
+/** Open in a new tab the short-lived link that POST `path` answers. */
+async function linkTab(path, body, otherwise) {
   // Open the tab inside the click, before awaiting, so popup blockers allow it.
   const tab = window.open("", "_blank");
-  if (!tab) return toast(`Popup blocked: allow popups for this page, or run revu export --format ${format}.`, true);
+  if (!tab) return toast(`Popup blocked: allow popups for this page, ${otherwise}.`, true);
   try {
-    const { url } = await api(`reviews/${encodeURIComponent(id)}/export`, "POST", { format });
+    const { url } = await api(path, "POST", body);
     tab.opener = null;
     tab.location.href = url;
   } catch (e) {
     tab.close();
-    toast(`Export failed: ${e.message}`, true);
+    toast(`Failed: ${e.message}`, true);
   }
 }
 
@@ -577,9 +613,7 @@ function ago(t) {
 async function showHistory() {
   await guarded(async () => {
     const { reviews } = await api("reviews");
-    state.data = null;
-    state.file = -1;
-    renderFiles();
+    leaveFiles();
     const rows = reviews.map((r) =>
       el(
         "tr",
@@ -602,6 +636,7 @@ async function showHistory() {
 async function showReview(id) {
   await guarded(async () => {
     const r = await api(`reviews/${encodeURIComponent(id)}`);
+    leaveFiles();
     const replies = r.items.map((item, n) =>
       el(
         "li",
@@ -702,8 +737,8 @@ const KEYS = [
     ],
   ],
   ["Comment", [["c", "comment on the hunk or the selected lines"], ["C", "overall note for the agent"]]],
-  ["View", [["s", "side by side / unified"], ["t", "next color theme"], ["i", "past reviews, replies, Copy report, Export"]]],
-  ["Review", [["w", "write the review (apply and hand it to the agent)"], ["L", "reload from disk, keeping decisions"]]],
+  ["View", [["f Esc", "back to the files"], ["p", "preview: accepted, changes requested, undecided (new tab, writes nothing)"], ["s", "side by side / unified"], ["t", "next color theme"], ["i", "past reviews, replies, Copy report, Export"]]],
+  ["Review", [["w", "write the review (apply and hand it to the agent; on the files, once something changed)"], ["L", "reload from disk, keeping decisions"]]],
   ["Help", [["? F1", "this help"]]],
 ];
 
@@ -774,7 +809,9 @@ document.addEventListener("keydown", (e) => {
   else if (k === "Escape" && state.sel) {
     state.sel = null;
     renderFile();
-  } else return;
+  } else if ((k === "f" || k === "Escape") && state.file < 0) backToFiles();
+  else if (k === "p") previewTab();
+  else return;
   e.preventDefault();
 });
 
@@ -799,6 +836,8 @@ async function start() {
   $("note").addEventListener("click", editNote);
   $("reload").addEventListener("click", reload);
   $("submit").addEventListener("click", confirmSubmit);
+  $("back").addEventListener("click", backToFiles);
+  $("preview").addEventListener("click", previewTab);
   $("helpbtn").addEventListener("click", () => toggleHelp(true));
   $("history").addEventListener("click", showHistory);
   $("changed").addEventListener("click", reload);

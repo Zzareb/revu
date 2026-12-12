@@ -348,10 +348,16 @@ reject hunks (or selected lines: click a line number, shift-click to extend), co
 overall note, undo, then **Write review**, which applies it and hands the feedback to the agent exactly like `w` in
 the TUI. Decisions change nothing on disk until then; they are kept as a draft shared with the TUI, so closing the tab
 loses nothing. Press `?` for the keys (`a` `r` `u` `A` `R` `c` `C` `z` `n` `N` `J` `K` `>` `L` `w`, ctrl-a / ctrl-r
-for the rest of the file, `s` side by side, `t` next color theme, `i` past reviews with the agent's replies, Reopen
+for the rest of the file, `s` side by side, `t` next color theme, `p` preview, `f` back to the files, `i` past reviews with the agent's replies, Reopen
 **Copy report**, which copies the review as Markdown to paste anywhere, and **Export JSON** / **Export HTML**, which
 open the review in a new tab in the same formats as `revu export --format json|html`; save it from there). Export
 links carry their own random code, never the session token, are read-only and expire after 10 minutes.
+
+**Preview** (`p`) opens, in a new tab, what you decided so far as a page for people, without writing anything:
+counts, the overall note, every file with its status, then the hunks with changes requested (to discard or to
+improve) and the undecided ones with their comments and diffs, and the accepted ones. It has none of the wording
+meant for the agent. **Write review** works on the files only, and only once something is decided or commented since
+the last review; after a review is written, **Back to files** (`f` or `Esc`) returns to what is left to review.
 
 While the page is open it watches the working tree like `revu --watch`: when the agent edits files a banner offers
 to reload. The server stops on Ctrl-C, or after 30 minutes without the page open.

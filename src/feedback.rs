@@ -21,7 +21,7 @@ fn snippet(text: &str) -> String {
     }
 }
 
-fn location(f: &FileDiff, hi: usize, rejected: bool) -> String {
+pub(crate) fn location(f: &FileDiff, hi: usize, rejected: bool) -> String {
     let h = &f.hunks[hi];
     match f.kind {
         FileKind::Untracked | FileKind::Added => return "new file".to_string(),

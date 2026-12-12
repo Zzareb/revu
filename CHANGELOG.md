@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `revu web`: **Preview** (`p`) opens the decisions so far in a new tab as a page for people: counts, the overall
+  note, the files with their status, then the hunks with changes requested, the undecided ones (with comments and
+  diffs) and the accepted ones. Nothing is written, and there is no wording meant for the agent.
+- `revu web`: **Back to files** (`f` or `Esc`) after a written review or the past reviews.
+
+### Fixed
+- `revu web`: **Write review** could be pressed again after a review was written, or from another view, and the
+  hunks left to improve kept their decisions and the note, so a second review repeated the first. After writing, the
+  review starts over on what is left; Write review works on the files only, once something changed.
+
 ## 0.8.4
 
 ### Added

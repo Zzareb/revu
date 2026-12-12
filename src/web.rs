@@ -16,6 +16,8 @@
 //! - Export (`POST /api/v1/reviews/{id}/export`) answers with a link holding a
 //!   fresh random code, not the token: `GET /export/{code}` serves that one review
 //!   as JSON or HTML for 10 minutes, read-only, so the browser can show it in a tab.
+//!   `POST /api/v1/preview` does the same for the review in progress: a page for
+//!   people, made when asked (a snapshot), that writes nothing.
 
 use crate::diff::{FileDiff, LineKind};
 use crate::highlight::{self, Highlighter};
@@ -132,8 +134,8 @@ struct Shared {
     token: String,
     /// The single-use launch code and when it was made; `None` once used.
     launch: Mutex<Option<(String, Instant)>>,
-    /// Export links: code -> (review id, html?, made at).
-    exports: Mutex<HashMap<String, (String, bool, Instant)>>,
+    /// Export links: code -> (what, made at).
+    exports: Mutex<HashMap<String, (Export, Instant)>>,
     /// The working tree's fingerprint, refreshed every few seconds (for `/events`).
     tree: tokio::sync::watch::Receiver<String>,
     /// When the page last called the API.
@@ -543,11 +545,12 @@ async fn reload(State(s): State<St>) -> Response {
 async fn submit(State(s): State<St>) -> Response {
     with_session(&s, |s, sess| {
         let out = sess.submit(&s.ctx.root)?;
-        sess.reload(&s.ctx)?;
+        // Start over on what is left (hunks to improve, files that changed): the
+        // written decisions and the note went out with the review. Only the
+        // decisions that could not be applied come back, from their draft.
+        *sess = Session::open(&s.ctx, false)?;
+        sess.restored = None;
         s.spans.lock().expect("lock").clear();
-        if let Some(d) = crate::draft::load(&s.ctx.root).filter(|d| d.scope == sess.scope) {
-            crate::draft::restore(&mut sess.review, &sess.ids, &d);
-        }
         Ok(json!({ "result": out, "summary": sess.summary() }))
     })
     .await
@@ -594,6 +597,35 @@ async fn reopen(State(s): State<St>, Path(id): Path<String>) -> Response {
     blocking(&s, move |s| outcome(ops::reopen(&s.ctx.root, &id)?)).await
 }
 
+/// What an export link shows.
+#[derive(Clone)]
+enum Export {
+    /// A written review, as JSON or (true) HTML.
+    Review(String, bool),
+    /// A page made in advance (the preview of the review in progress).
+    Page(String),
+}
+
+/// A short-lived link to `what`.
+fn export_url(s: &Shared, what: Export) -> Result<String, Failure> {
+    let code = token().map_err(|e| Failure(StatusCode::INTERNAL_SERVER_ERROR, "failed", format!("{e:#}")))?;
+    let mut exports = s.exports.lock().expect("lock");
+    exports.retain(|_, (_, at)| at.elapsed() < EXPORT_TTL);
+    exports.insert(code.clone(), (what, Instant::now()));
+    Ok(format!("/export/{code}"))
+}
+
+/// A link to the review in progress as one page for people (accepted, changes
+/// requested, undecided), in a new tab. Nothing is written.
+async fn preview(State(s): State<St>) -> Response {
+    with_session(&s, |s, sess| {
+        let repo = s.ctx.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let page = crate::export::preview_html(&sess.review, &repo, crate::state::now());
+        Ok(json!({ "url": export_url(s, Export::Page(page))? }))
+    })
+    .await
+}
+
 /// `{"format": "json"|"html"}`: a link that shows review `id` exported (as `revu export`) in a new tab.
 async fn export_link(State(s): State<St>, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
     let html = match b["format"].as_str() {
@@ -601,23 +633,29 @@ async fn export_link(State(s): State<St>, Path(id): Path<String>, Json(b): Json<
         Some("html") => true,
         _ => return error(StatusCode::BAD_REQUEST, "bad_format", "format must be \"json\" or \"html\""),
     };
-    let code = match token() {
-        Ok(c) => c,
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &format!("{e:#}")),
-    };
-    let mut exports = s.exports.lock().expect("lock");
-    exports.retain(|_, (_, _, at)| at.elapsed() < EXPORT_TTL);
-    exports.insert(code.clone(), (id, html, Instant::now()));
-    Json(json!({ "url": format!("/export/{code}") })).into_response()
+    match export_url(&s, Export::Review(id, html)) {
+        Ok(url) => Json(json!({ "url": url })).into_response(),
+        Err(Failure(st, code, msg)) => error(st, code, &msg),
+    }
 }
 
 /// Serve an export link made by `export_link`.
 async fn export_page(State(s): State<St>, Path(code): Path<String>) -> Response {
-    let found = s.exports.lock().expect("lock").iter().find_map(|(c, (id, html, at))| {
-        (at.elapsed() < EXPORT_TTL && same(c.as_bytes(), code.as_bytes())).then(|| (id.clone(), *html))
+    let found = s.exports.lock().expect("lock").iter().find_map(|(c, (what, at))| {
+        (at.elapsed() < EXPORT_TTL && same(c.as_bytes(), code.as_bytes())).then(|| what.clone())
     });
-    let Some((id, html)) = found else {
-        return error(StatusCode::NOT_FOUND, "export_expired", "this export link expired: export again from revu web");
+    let (id, html) = match found {
+        Some(Export::Review(id, html)) => (id, html),
+        Some(Export::Page(page)) => {
+            return ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response()
+        }
+        None => {
+            return error(
+                StatusCode::NOT_FOUND,
+                "export_expired",
+                "this export link expired: export again from revu web",
+            )
+        }
     };
     let s2 = s.clone();
     let doc = match tokio::task::spawn_blocking(move || crate::export::document(&s2.ctx.root, Some(&id))).await {
@@ -671,6 +709,7 @@ fn router(s: St) -> Router {
         .route("/api/v1/undo", post(undo))
         .route("/api/v1/reload", post(reload))
         .route("/api/v1/submit", post(submit))
+        .route("/api/v1/preview", post(preview))
         .route("/api/v1/events", get(events))
         .route("/api/v1/theme", post(theme))
         .route("/api/v1/reviews", get(reviews))
