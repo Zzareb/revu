@@ -1,7 +1,9 @@
 //! `revu export --format json|html`: a written review as a versioned JSON
 //! document for scripts and agents, or as one self-contained HTML page to
-//! share with a person.
+//! share with a person. `preview_html` shows a review before it is written.
 
+use crate::feedback::line_label;
+use crate::review::{Decision, FileStatus, Review};
 use crate::state::{self, LineComment, ReviewState};
 use anyhow::{bail, Result};
 use serde::Serialize;
@@ -184,6 +186,26 @@ fn inline(s: &str) -> String {
     out
 }
 
+/// A `<pre>` block; with `diff`, added, removed and `@@` lines are colored.
+fn code_block(lines: &[&str], diff: bool) -> String {
+    let mut code = String::new();
+    for l in lines {
+        let class = if !diff {
+            ""
+        } else if l.starts_with("@@") {
+            " class=\"h\""
+        } else if l.starts_with('+') {
+            " class=\"a\""
+        } else if l.starts_with('-') {
+            " class=\"d\""
+        } else {
+            ""
+        };
+        let _ = write!(code, "<span{class}>{}</span>", esc(l));
+    }
+    format!("<pre class=\"code\">{code}</pre>\n")
+}
+
 /// The number of a numbered item heading: `## 3. ...` or `### 3. ...`.
 fn item_number(heading: &str) -> Option<usize> {
     let (n, _) = heading.split_once(". ")?;
@@ -232,25 +254,14 @@ fn body(md: &str, replies: &dyn Fn(usize) -> Option<String>) -> String {
             flush(&mut out, &mut para, &mut list);
             let fence = &trimmed[..ticks];
             let lang = trimmed[ticks..].trim();
-            let mut code = String::new();
+            let mut code = Vec::new();
             for l in lines.by_ref() {
                 if l.trim_end() == fence {
                     break;
                 }
-                let class = if lang != "diff" {
-                    ""
-                } else if l.starts_with("@@") {
-                    " class=\"h\""
-                } else if l.starts_with('+') {
-                    " class=\"a\""
-                } else if l.starts_with('-') {
-                    " class=\"d\""
-                } else {
-                    ""
-                };
-                let _ = write!(code, "<span{class}>{}</span>", esc(l));
+                code.push(l);
             }
-            let _ = writeln!(out, "<pre class=\"code\">{code}</pre>");
+            out.push_str(&code_block(&code, lang == "diff"));
             continue;
         }
         if let Some(h) = trimmed.strip_prefix('#') {
@@ -345,6 +356,10 @@ table{border-collapse:collapse;width:100%;font-size:14px}
 td{border-top:1px solid var(--line);padding:6px 8px}
 tr:first-child td{border-top:0}
 td.c{color:var(--delfg);white-space:nowrap;text-align:right}
+td.n{white-space:nowrap;text-align:right;color:var(--mute)}
+.mute{color:var(--mute);font-size:13px}
+p.note{white-space:pre-wrap}
+h3 .badge{font-weight:normal;margin-left:6px}
 footer{margin-top:48px;color:var(--mute);font-size:13px}
 @media print{.badge,pre.code{border-color:#ccc}}
 ";
@@ -353,14 +368,7 @@ footer{margin-top:48px;color:var(--mute);font-size:13px}
 pub fn html(doc: &Document) -> String {
     let mut s = String::new();
     let title = format!("Code review {}", doc.id);
-    let _ = write!(
-        s,
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
-         <meta name=\"generator\" content=\"revu {}\">\n<title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n",
-        doc.generator.version,
-        esc(&title)
-    );
+    head(&mut s, &title);
     let _ = writeln!(s, "<header>\n<h1>{}</h1>\n<div class=\"meta\">", esc(&title));
     let _ = write!(s, "<span>written {}</span>", esc(&doc.created_at.replace('T', " ").replace('Z', " UTC")));
     if let Some(b) = &doc.base {
@@ -400,6 +408,129 @@ pub fn html(doc: &Document) -> String {
         s,
         "<footer>Exported by <a href=\"https://github.com/Zzareb/revu\">revu</a> {}.</footer>\n</main>\n</body>\n</html>",
         doc.generator.version
+    );
+    s
+}
+
+fn head(s: &mut String, title: &str) {
+    let _ = write!(
+        s,
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
+         <meta name=\"generator\" content=\"revu {}\">\n<title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n",
+        env!("CARGO_PKG_VERSION"),
+        esc(title)
+    );
+}
+
+/// Where a hunk is, for people: `` `src/a.rs` — lines 3–9 ``.
+fn hunk_title(r: &Review, f: usize, h: usize, rejected: bool) -> String {
+    format!("<code>{}</code> — {}", esc(&r.files[f].path), esc(&crate::feedback::location(&r.files[f], h, rejected)))
+}
+
+/// The reviewer's comments on hunk (f, h), as a list.
+fn hunk_comments(r: &Review, f: usize, h: usize) -> String {
+    let lines = &r.files[f].hunks[h].lines;
+    let items: Vec<String> = r
+        .comments
+        .range((f, h, None)..=(f, h, Some(usize::MAX)))
+        .map(|(k, c)| match k.2.filter(|&l| l < lines.len()) {
+            None => format!("<li>{}</li>", esc(c)),
+            Some(l) => {
+                let at = match r.ranges.get(k).filter(|&&s| s < l) {
+                    Some(&s) => format!("{} to {}", line_label(&lines[s]), line_label(&lines[l])),
+                    None => line_label(&lines[l]),
+                };
+                format!("<li><strong>{}</strong>: {}</li>", esc(&at), esc(c))
+            }
+        })
+        .collect();
+    if items.is_empty() {
+        String::new()
+    } else {
+        format!("<ul>\n{}\n</ul>\n", items.join("\n"))
+    }
+}
+
+/// The review in progress as one page for people: what is accepted, what
+/// needs changes and what is still undecided, with the comments and the
+/// diffs. Nothing is written and nothing is meant for the agent.
+pub fn preview_html(r: &Review, repo: &str, now: u64) -> String {
+    let mut s = String::new();
+    let title = if repo.is_empty() { "Review preview".to_string() } else { format!("Review preview: {repo}") };
+    head(&mut s, &title);
+    let _ = writeln!(s, "<header>\n<h1>{}</h1>\n<div class=\"meta\">", esc(&title));
+    let _ = write!(s, "<span>{}</span>", esc(&rfc3339(now).replace('T', " ").replace('Z', " UTC")));
+    if let Some(b) = &r.base {
+        let _ = write!(s, "<span>branch review against <code>{}</code></span>", esc(&b.name));
+    }
+    s.push_str("<span>not written yet</span>");
+    let (a, rej, p) = r.counts();
+    let imp = r.improve_count();
+    let _ = writeln!(s, "</div>\n<div class=\"badges\">");
+    let _ = writeln!(s, "<span class=\"badge ok\">✓ {a} accepted</span>");
+    let _ = writeln!(s, "<span class=\"badge no\">✗ {rej} changes requested</span>");
+    if imp > 0 {
+        let _ = writeln!(s, "<span class=\"badge\">↻ {imp} to improve, {} to discard</span>", rej - imp);
+    }
+    let _ = writeln!(s, "<span class=\"badge\">○ {p} undecided</span>");
+    s.push_str("</div>\n</header>\n");
+    if !r.note.trim().is_empty() {
+        let _ = writeln!(s, "<h2>Overall note</h2>\n<p class=\"note\">{}</p>", esc(r.note.trim()));
+    }
+    s.push_str("<h2>Files</h2>\n<table>\n");
+    for (f, file) in r.files.iter().enumerate() {
+        let (fa, fr, fp) = r.counts_for(f);
+        let status = match r.file_status(f) {
+            FileStatus::Accepted => "accepted",
+            FileStatus::Rejected => "changes requested",
+            FileStatus::Improve => "to improve",
+            FileStatus::Pending => "undecided",
+            FileStatus::Mixed => "mixed",
+        };
+        let _ = writeln!(
+            s,
+            "<tr><td><code>{}</code> <span class=\"mute\">{}</span></td><td>{status}</td>\
+             <td class=\"n\">✓ {fa}</td><td class=\"n\">✗ {fr}</td><td class=\"n\">○ {fp}</td></tr>",
+            esc(&file.path),
+            esc(&file.label())
+        );
+    }
+    s.push_str("</table>\n");
+    let hunks: Vec<(usize, usize)> =
+        (0..r.files.len()).flat_map(|f| (0..r.files[f].hunks.len()).map(move |h| (f, h))).collect();
+    let section = |s: &mut String, heading: &str, pick: &dyn Fn(Decision) -> bool, diffs: bool| {
+        let list: Vec<&(usize, usize)> = hunks.iter().filter(|&&(f, h)| pick(r.hunk_status(f, h))).collect();
+        if list.is_empty() {
+            return;
+        }
+        let _ = writeln!(s, "<h2>{heading} ({})</h2>", list.len());
+        for &(f, h) in list {
+            let d = r.hunk_status(f, h);
+            let tag = match d {
+                Decision::Improve => " <span class=\"badge\">to improve</span>",
+                Decision::Reject if r.decisions[f][h] == Decision::Mixed => {
+                    " <span class=\"badge no\">some lines</span>"
+                }
+                Decision::Reject => " <span class=\"badge no\">discard</span>",
+                _ => "",
+            };
+            let _ = writeln!(s, "<h3>{}{tag}</h3>", hunk_title(r, f, h, d == Decision::Reject));
+            s.push_str(&hunk_comments(r, f, h));
+            let hunk = &r.files[f].hunks[h];
+            if diffs && !hunk.synthetic {
+                s.push_str(&code_block(&hunk.raw.lines().collect::<Vec<_>>(), true));
+            }
+        }
+    };
+    section(&mut s, "Changes requested", &|d| matches!(d, Decision::Reject | Decision::Improve), true);
+    section(&mut s, "Undecided", &|d| d == Decision::Pending, true);
+    section(&mut s, "Accepted", &|d| d == Decision::Accept, false);
+    let _ = writeln!(
+        s,
+        "<footer>Preview from <a href=\"https://github.com/Zzareb/revu\">revu</a> {}. \
+         The review is not written: nothing was applied.</footer>\n</main>\n</body>\n</html>",
+        env!("CARGO_PKG_VERSION")
     );
     s
 }
