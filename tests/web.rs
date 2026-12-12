@@ -247,14 +247,14 @@ fn decide_comment_undo_and_write_the_review() {
     // Accept, then undo, then reject with a comment.
     let (st, out) = api(&s, &t, "PUT", &format!("hunks/{id}/decision"), r#"{"decision":"accept"}"#);
     assert_eq!(st, 200, "{out}");
-    assert_eq!(out["file"]["hunks"][0]["decision"], "accept");
+    assert_eq!(out["hunk"]["decision"], "accept");
     assert_eq!(out["summary"]["accepted"], 1);
     let (_, out) = api(&s, &t, "POST", "undo", "{}");
     assert_eq!(out["undone"], true);
     assert_eq!(out["summary"]["accepted"], 0);
     let (st, out) = api(&s, &t, "PUT", &format!("hunks/{id}/comment"), r#"{"text":"keep two lowercase","line":1}"#);
     assert_eq!(st, 200, "{out}");
-    assert_eq!(out["file"]["hunks"][0]["comments"][0]["text"], "keep two lowercase");
+    assert_eq!(out["hunk"]["comments"][0]["text"], "keep two lowercase");
     api(&s, &t, "PUT", &format!("hunks/{id}/decision"), r#"{"decision":"reject"}"#);
     // The rest of the review: the other file is accepted, the commented hunk keeps its decision.
     let (_, out) = api(&s, &t, "POST", "decisions", r#"{"scope":"rest_of_review","decision":"accept"}"#);
@@ -347,4 +347,104 @@ fn events_report_the_agents_edits_and_history_lists_reviews() {
     let (st, one) = api(&s, &t, "GET", &format!("reviews/{id}"), "");
     assert_eq!(st, 200);
     assert!(one["markdown"].as_str().unwrap().contains("Code review feedback"));
+}
+
+#[test]
+fn fingerprints_can_run_at_the_same_time() {
+    // The web watcher, the agent's `revu feedback` and a submit used to share one temp index.
+    let tmp = repo();
+    let root = tmp.path().to_path_buf();
+    let first = revu::state::fingerprint(&root).unwrap();
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let r = root.clone();
+            std::thread::spawn(move || (0..10).map(|_| revu::state::fingerprint(&r).unwrap()).collect::<Vec<_>>())
+        })
+        .collect();
+    for t in threads {
+        assert!(t.join().unwrap().iter().all(|fp| *fp == first));
+    }
+    let left: Vec<_> = fs::read_dir(root.join(".revu")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(!left.iter().any(|n| n.to_string_lossy().starts_with("fingerprint")), "{left:?}");
+}
+
+#[test]
+fn theme_files_wrong_codes_and_stale_files_in_bulk() {
+    let tmp = repo();
+    let root = tmp.path();
+    let s = start(root, &[]);
+    let o = origin(s.port);
+    let json = [("Origin", o.as_str()), ("Content-Type", "application/json")];
+    let (_, _, body) = send(s.port, "POST", "/api/v1/session", &json, r#"{"code":"guess"}"#);
+    assert!(body.contains("wrong launch code"), "{body}");
+    let t = login(&s);
+    // Only listed theme names: a path would read any file.
+    let (st, out) = api(&s, &t, "POST", "theme", r#"{"name":"/etc/passwd"}"#);
+    assert_eq!(st, 400, "{out}");
+    assert_eq!(api(&s, &t, "POST", "theme", r#"{"name":"x.tmTheme"}"#).0, 400);
+    assert_eq!(api(&s, &t, "POST", "theme", "{}").0, 200);
+
+    let (_, files) = api(&s, &t, "GET", "files", "");
+    let a = files["files"].as_array().unwrap().iter().position(|f| f["path"] == "a.txt").unwrap();
+    let (_, f) = api(&s, &t, "GET", &format!("files/{a}/hunks"), "");
+    let id = f["hunks"][0]["id"].as_str().unwrap().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(root.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    // Comments and decisions on the whole file check the file too.
+    let (st, _) = api(&s, &t, "PUT", &format!("hunks/{id}/comment"), r#"{"text":"x"}"#);
+    assert_eq!(st, 409);
+    let body = format!(r#"{{"scope":"file","file":{a},"decision":"accept"}}"#);
+    assert_eq!(api(&s, &t, "POST", "decisions", &body).0, 409);
+    // The rest of the review skips the changed file and says so.
+    let (st, out) = api(&s, &t, "POST", "decisions", r#"{"scope":"rest_of_review","decision":"accept"}"#);
+    assert_eq!(st, 200, "{out}");
+    assert_eq!(out["skipped"], serde_json::json!(["a.txt"]));
+    let st = &out["summary"]["files"][a];
+    assert_eq!(st["pending"], st["hunks"], "{out}");
+}
+
+#[test]
+fn ctrl_c_stops_at_once_with_a_page_waiting() {
+    let tmp = repo();
+    let root = tmp.path();
+    let mut s = start(root, &[]);
+    let t = login(&s);
+    let (_, ev) = api(&s, &t, "GET", "events", "");
+    let fp = ev["fingerprint"].as_str().unwrap().to_string();
+    let port = s.port;
+    let auth = format!("Bearer {t}");
+    let waiting = std::thread::spawn(move || {
+        send(port, "GET", &format!("/api/v1/events?since={fp}"), &[("Authorization", auth.as_str())], "")
+    });
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let started = std::time::Instant::now();
+    Command::new("kill").args(["-INT", &s.child.id().to_string()]).status().unwrap();
+    s.child.wait().unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    let _ = waiting.join();
+    // The lock went with the process: another review can start.
+    let _again = start(root, &[]);
+}
+
+#[test]
+fn a_killed_server_leaves_no_lock_behind() {
+    let tmp = repo();
+    let mut s = start(tmp.path(), &[]);
+    Command::new("kill").args(["-KILL", &s.child.id().to_string()]).status().unwrap();
+    s.child.wait().unwrap();
+    let _again = start(tmp.path(), &[]);
+}
+
+#[test]
+fn events_notice_a_second_edit_of_a_changed_file() {
+    let tmp = repo();
+    let root = tmp.path();
+    let s = start(root, &[]);
+    let t = login(&s);
+    let (_, ev) = api(&s, &t, "GET", "events", "");
+    let fp = ev["fingerprint"].as_str().unwrap().to_string();
+    // a.txt is already modified: git status reads the same, only its size and mtime change.
+    fs::write(root.join("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+    let (_, ev) = api(&s, &t, "GET", &format!("events?since={fp}"), "");
+    assert_eq!(ev["changed"], true, "{ev}");
 }

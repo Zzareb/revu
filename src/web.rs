@@ -25,7 +25,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -116,6 +118,8 @@ struct Shared {
     /// Held while serving: no TUI on the same repository meanwhile.
     _lock: ops::Lock,
     hl: Mutex<Highlighter>,
+    /// Highlighted lines per file, for the current theme and load (cleared on reload, submit, theme).
+    spans: Mutex<HashMap<usize, Arc<Vec<Vec<highlight::Spans>>>>>,
     addr: SocketAddr,
     token: String,
     /// The single-use launch code and when it was made; `None` once used.
@@ -124,6 +128,10 @@ struct Shared {
     tree: tokio::sync::watch::Receiver<String>,
     /// When the page last called the API.
     seen: Mutex<Instant>,
+    /// Becomes true when the server stops: ends the `/events` waits at once.
+    stopping: tokio::sync::watch::Receiver<bool>,
+    /// The private page that sends the browser to the launch link (see `launch_file`).
+    launch_file: Option<PathBuf>,
 }
 
 /// How often the working tree is checked for edits.
@@ -200,13 +208,17 @@ async fn session(State(s): State<St>, Json(body): Json<Value>) -> Response {
     match launch.as_ref() {
         Some((c, at)) if at.elapsed() < LAUNCH_TTL && same(c.as_bytes(), code.as_bytes()) => {
             *launch = None;
+            if let Some(p) = &s.launch_file {
+                let _ = std::fs::remove_file(p);
+            }
             Json(json!({ "token": s.token })).into_response()
         }
         Some((_, at)) if at.elapsed() >= LAUNCH_TTL => {
             *launch = None;
             error(StatusCode::UNAUTHORIZED, "code_expired", "the launch link expired: restart `revu web`")
         }
-        _ => error(StatusCode::UNAUTHORIZED, "bad_code", "the launch link was already used: restart `revu web`"),
+        Some(_) => error(StatusCode::UNAUTHORIZED, "bad_code", "wrong launch code: open the link `revu web` printed"),
+        None => error(StatusCode::UNAUTHORIZED, "code_used", "the launch link was already used: restart `revu web`"),
     }
 }
 
@@ -247,47 +259,59 @@ fn theme_json(hl: &Highlighter) -> Value {
 
 /// Every hunk of file `fi`: lines with their numbers, highlighted pieces and the
 /// changed part, the agent's note, the decision and the comments.
-fn hunks_json(sess: &Session, fi: usize, notes: &ops::Notes, hl: &Highlighter) -> Value {
+fn hunks_json(s: &Shared, sess: &Session, fi: usize) -> Value {
     let f: &FileDiff = &sess.review.files[fi];
-    let ids = &sess.ids[fi];
-    let spans = hl.file(f);
-    let hunks: Vec<Value> = f
-        .hunks
-        .iter()
-        .enumerate()
-        .map(|(hi, h)| {
-            let parts = highlight::changed_parts(h);
-            let lines: Vec<Value> = h
-                .lines
-                .iter()
-                .enumerate()
-                .map(|(li, l)| {
-                    let kind = match l.kind {
-                        LineKind::Add => "+",
-                        LineKind::Del => "-",
-                        LineKind::Context => " ",
-                        LineKind::NoNewline => "\\",
-                    };
-                    let pieces: Vec<Value> = highlight::split_spans(&spans[hi][li], parts[li])
-                        .into_iter()
-                        .map(|(c, t, changed)| json!([hex(c), t, changed]))
-                        .collect();
-                    json!({ "kind": kind, "old": l.old_no, "new": l.new_no, "spans": pieces })
-                })
-                .collect();
-            let (added, removed) = ops::counts(f, hi);
-            let mut v = json!({
-                "id": ids[hi], "header": h.header, "synthetic": h.synthetic, "note": notes.get(&ids[hi]),
-                "added": added, "removed": removed, "lines": lines,
-            });
-            if let (Value::Object(m), Value::Object(st)) = (&mut v, sess.hunk_state(fi, hi)) {
-                m.extend(st);
-            }
-            v
-        })
-        .collect();
+    let (notes, spans) = (crate::notes::load(&s.ctx.root), spans_of(s, sess, fi));
+    let hunks: Vec<Value> = (0..f.hunks.len()).map(|hi| hunk_json(sess, fi, hi, &notes, &spans)).collect();
     json!({ "index": fi, "path": f.path, "kind": f.label(), "whole_file": f.whole_file(),
             "splittable": sess.review.splittable(fi), "hunks": hunks })
+}
+
+/// The highlighted lines of file `fi`, computed once per load and theme: a big
+/// file takes a while, and every decision would redo it.
+fn spans_of(s: &Shared, sess: &Session, fi: usize) -> Arc<Vec<Vec<highlight::Spans>>> {
+    if let Some(v) = s.spans.lock().expect("lock").get(&fi) {
+        return v.clone();
+    }
+    let v = Arc::new(s.hl.lock().expect("lock").file(&sess.review.files[fi]));
+    s.spans.lock().expect("lock").insert(fi, v.clone());
+    v
+}
+
+/// One hunk: lines with their numbers, highlighted pieces and the changed part,
+/// the agent's note, the decision and the comments.
+fn hunk_json(sess: &Session, fi: usize, hi: usize, notes: &ops::Notes, spans: &[Vec<highlight::Spans>]) -> Value {
+    let f: &FileDiff = &sess.review.files[fi];
+    let ids = &sess.ids[fi];
+    let h = &f.hunks[hi];
+    let parts = highlight::changed_parts(h);
+    let lines: Vec<Value> = h
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(li, l)| {
+            let kind = match l.kind {
+                LineKind::Add => "+",
+                LineKind::Del => "-",
+                LineKind::Context => " ",
+                LineKind::NoNewline => "\\",
+            };
+            let pieces: Vec<Value> = highlight::split_spans(&spans[hi][li], parts[li])
+                .into_iter()
+                .map(|(c, t, changed)| json!([hex(c), t, changed]))
+                .collect();
+            json!({ "kind": kind, "old": l.old_no, "new": l.new_no, "spans": pieces })
+        })
+        .collect();
+    let (added, removed) = ops::counts(f, hi);
+    let mut v = json!({
+        "id": ids[hi], "header": h.header, "synthetic": h.synthetic, "note": notes.get(&ids[hi]),
+        "added": added, "removed": removed, "lines": lines,
+    });
+    if let (Value::Object(m), Value::Object(st)) = (&mut v, sess.hunk_state(fi, hi)) {
+        m.extend(st);
+    }
+    v
 }
 
 /// Work on the review in memory, then save the draft if it changed.
@@ -296,7 +320,13 @@ async fn with_session(
     f: impl FnOnce(&Shared, &mut Session) -> Result<Value, Failure> + Send + 'static,
 ) -> Response {
     blocking(s, move |s| {
-        let mut sess = s.session.lock().map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "failed", "".into()))?;
+        let mut sess = s.session.lock().map_err(|_| {
+            Failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "failed",
+                "an earlier request crashed: restart `revu web`".into(),
+            )
+        })?;
         let v = f(s, &mut sess)?;
         sess.save_draft(&s.ctx.root)?;
         Ok(v)
@@ -311,20 +341,39 @@ fn bad(msg: impl Into<String>) -> Failure {
 /// The file of a hunk id, refusing a file that changed on disk since it was loaded.
 fn hunk_of(s: &Shared, sess: &Session, id: &str) -> Result<(usize, usize), Failure> {
     let (f, h) = sess.find(id).map_err(|e| Failure(StatusCode::NOT_FOUND, "no_hunk", e))?;
+    fresh(s, sess, f)?;
+    Ok((f, h))
+}
+
+/// Whether file `f` changed on disk since it was loaded.
+fn stale(s: &Shared, sess: &Session, f: usize) -> bool {
     let path = &sess.review.files[f].path;
-    if sess.review.stamps.iter().find(|st| &st.path == path).is_some_and(|st| crate::stamp::changed(&s.ctx.root, st)) {
+    sess.review.stamps.iter().find(|st| &st.path == path).is_some_and(|st| crate::stamp::changed(&s.ctx.root, st))
+}
+
+/// Refuse to decide on file `f` when it changed on disk since it was loaded.
+fn fresh(s: &Shared, sess: &Session, f: usize) -> Result<(), Failure> {
+    if stale(s, sess, f) {
+        let path = &sess.review.files[f].path;
         return Err(Failure(
             StatusCode::CONFLICT,
             "stale",
             format!("{path} changed since it was loaded: reload to see the new version"),
         ));
     }
-    Ok((f, h))
+    Ok(())
 }
 
 /// The file and the counts after a change to file `f`.
 fn changed_file(s: &Shared, sess: &Session, f: usize) -> Value {
-    json!({ "file": hunks_json(sess, f, &crate::notes::load(&s.ctx.root), &s.hl.lock().expect("lock")), "summary": sess.summary() })
+    json!({ "file": hunks_json(s, sess, f), "summary": sess.summary() })
+}
+
+/// One hunk and the counts after a change to hunk (f, h): a big file is not sent again.
+fn changed_hunk(s: &Shared, sess: &Session, f: usize, h: usize) -> Value {
+    let spans = spans_of(s, sess, f);
+    let hunk = hunk_json(sess, f, h, &crate::notes::load(&s.ctx.root), &spans);
+    json!({ "hunk": hunk, "file_index": f, "hunk_index": h, "summary": sess.summary() })
 }
 
 /// The hunks of file `n` (its place in `/files`).
@@ -333,7 +382,7 @@ async fn file_hunks(State(s): State<St>, Path(n): Path<usize>) -> Response {
         if n >= sess.review.files.len() {
             return Err(Failure(StatusCode::NOT_FOUND, "no_file", format!("no file {n}: reload the list")));
         }
-        Ok(hunks_json(sess, n, &crate::notes::load(&s.ctx.root), &s.hl.lock().expect("lock")))
+        Ok(hunks_json(s, sess, n))
     })
     .await
 }
@@ -382,7 +431,7 @@ async fn decide(State(s): State<St>, Path(id): Path<String>, Json(b): Json<Value
             },
         };
         sess.decide(f, h, d, lines);
-        Ok(changed_file(s, sess, f))
+        Ok(changed_hunk(s, sess, f, h))
     })
     .await
 }
@@ -398,6 +447,12 @@ async fn decide_many(State(s): State<St>, Json(b): Json<Value>) -> Response {
             .ok_or_else(|| bad("decision: accept, reject or pending"))?;
         let n = sess.review.files.len();
         let file = b["file"].as_u64().map(|f| f as usize).filter(|f| *f < n);
+        let mut skipped = Vec::new();
+        match (b["scope"].as_str(), file) {
+            (Some("file" | "rest"), Some(f)) => fresh(s, sess, f)?,
+            (Some("rest_of_review"), _) => {}
+            _ => return Err(bad("scope: file or rest (with file), or rest_of_review")),
+        }
         match (b["scope"].as_str(), file) {
             (Some("file"), Some(f)) => {
                 sess.checkpoint();
@@ -409,16 +464,23 @@ async fn decide_many(State(s): State<St>, Json(b): Json<Value>) -> Response {
             }
             (Some("rest_of_review"), _) => {
                 sess.checkpoint();
-                (0..n).for_each(|f| {
-                    sess.review.decide_rest(f, d);
-                });
+                for f in 0..n {
+                    // A file edited since it was loaded: what the person saw is not there any more.
+                    if stale(s, sess, f) {
+                        skipped.push(sess.review.files[f].path.clone());
+                    } else {
+                        sess.review.decide_rest(f, d);
+                    }
+                }
             }
-            _ => return Err(bad("scope: file or rest (with file), or rest_of_review")),
+            _ => unreachable!("checked above"),
         }
-        Ok(match file {
+        let mut v = match file {
             Some(f) => changed_file(s, sess, f),
             None => json!({ "summary": sess.summary() }),
-        })
+        };
+        v["skipped"] = json!(skipped);
+        Ok(v)
     })
     .await
 }
@@ -428,14 +490,14 @@ async fn decide_many(State(s): State<St>, Json(b): Json<Value>) -> Response {
 async fn comment(State(s): State<St>, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
     with_session(&s, move |s, sess| {
         let text = b["text"].as_str().ok_or_else(|| bad("text is required"))?;
-        let (f, h) = sess.find(&id).map_err(|e| Failure(StatusCode::NOT_FOUND, "no_hunk", e))?;
+        let (f, h) = hunk_of(s, sess, &id)?;
         let len = sess.review.files[f].hunks[h].lines.len();
         let idx = |k: &str| b[k].as_u64().map(|x| x as usize);
         if idx("line").is_some_and(|l| l >= len) || idx("start").is_some_and(|l| l >= len) {
             return Err(bad("line out of range"));
         }
         sess.comment(f, h, idx("line"), idx("start"), text);
-        Ok(changed_file(s, sess, f))
+        Ok(changed_hunk(s, sess, f, h))
     })
     .await
 }
@@ -460,6 +522,7 @@ async fn undo(State(s): State<St>) -> Response {
 async fn reload(State(s): State<St>) -> Response {
     with_session(&s, |s, sess| {
         let r = sess.reload(&s.ctx)?;
+        s.spans.lock().expect("lock").clear();
         Ok(json!({ "kept": r.decisions + r.comments, "dropped": r.dropped, "summary": sess.summary() }))
     })
     .await
@@ -470,6 +533,7 @@ async fn submit(State(s): State<St>) -> Response {
     with_session(&s, |s, sess| {
         let out = sess.submit(&s.ctx.root)?;
         sess.reload(&s.ctx)?;
+        s.spans.lock().expect("lock").clear();
         if let Some(d) = crate::draft::load(&s.ctx.root).filter(|d| d.scope == sess.scope) {
             crate::draft::restore(&mut sess.review, &sess.ids, &d);
         }
@@ -487,7 +551,11 @@ async fn events(State(s): State<St>, uri: axum::http::Uri) -> Response {
     let since = since.to_string();
     let changed = |fp: &String| !since.is_empty() && !fp.is_empty() && *fp != since;
     if !since.is_empty() && !changed(&rx.borrow()) {
-        let _ = tokio::time::timeout(EVENTS_WAIT, rx.wait_for(|fp| changed(fp))).await;
+        let mut stop = s.stopping.clone();
+        tokio::select! {
+            _ = tokio::time::timeout(EVENTS_WAIT, rx.wait_for(|fp| changed(fp))) => {}
+            _ = stop.wait_for(|v| *v) => {}
+        }
     }
     let fp = rx.borrow().clone();
     Json(json!({ "fingerprint": fp, "changed": changed(&fp) })).into_response()
@@ -520,9 +588,14 @@ async fn theme(State(s): State<St>, Json(b): Json<Value>) -> Response {
     blocking(&s, move |s| {
         let mut hl = s.hl.lock().expect("lock");
         match b["name"].as_str() {
+            // Only the themes revu lists: a path would read any file (a FIFO hangs, /dev/zero never ends).
+            Some(name) if name.contains(['/', '\\']) || name.to_ascii_lowercase().ends_with(".tmtheme") => {
+                return Err(bad("theme: a name from `revu --list-themes`, not a file"));
+            }
             Some(name) => hl.set_theme(name).map_err(|e| bad(format!("{e:#}")))?,
             None => hl.cycle(),
         }
+        s.spans.lock().expect("lock").clear();
         Ok(theme_json(&hl))
     })
     .await
@@ -559,7 +632,65 @@ fn router(s: St) -> Router {
         .with_state(s)
 }
 
-/// Open `url` in the default browser, without waiting for it.
+/// A cheap signature of the working tree for `/events`: `git status` (no lock on
+/// the index, no objects written) plus the size and mtime of every listed file.
+/// The full fingerprint runs `git add -A`, too heavy to repeat every 2 seconds.
+pub fn tree_signature(root: &FsPath) -> Result<String> {
+    use std::hash::{Hash, Hasher};
+    let out = std::process::Command::new("git")
+        .args(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .current_dir(root)
+        .stderr(std::process::Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        bail!("git status failed");
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    out.stdout.hash(&mut h);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut records = text.split('\0');
+    while let Some(r) = records.next() {
+        // The path is the last field; a rename (`2`) is followed by its old path.
+        let path = match r.split_once(' ') {
+            Some(("1", rest)) => rest.splitn(8, ' ').nth(7),
+            Some(("2", rest)) => {
+                records.next();
+                rest.splitn(9, ' ').nth(8)
+            }
+            Some(("u", rest)) => rest.splitn(10, ' ').nth(9),
+            Some(("?", rest)) => Some(rest),
+            _ => None,
+        };
+        if let Some(m) = path.and_then(|p| std::fs::symlink_metadata(root.join(p)).ok()) {
+            m.len().hash(&mut h);
+            m.modified().ok().hash(&mut h);
+        }
+    }
+    Ok(format!("{:016x}", h.finish()))
+}
+
+/// A page only this user can read that sends the browser to `url`: the browser
+/// opens its path, so the launch code is not on a command line other accounts can
+/// read in the process list.
+fn launch_page(root: &FsPath, url: &str) -> Result<PathBuf> {
+    use std::io::Write;
+    let path = crate::state::ensure_dir(root)?.join("web-launch.html");
+    let _ = std::fs::remove_file(&path);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut f = o.open(&path)?;
+    write!(
+        f,
+        "<!DOCTYPE html><meta charset=utf-8><meta name=referrer content=no-referrer>\
+         <meta http-equiv=refresh content=\"0;url={url}\"><title>revu</title><a href=\"{url}\">Open revu</a>"
+    )?;
+    Ok(path)
+}
+
+/// Open `url` (or a file) in the default browser, without waiting for it.
 fn open_browser(url: &str) {
     let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let _ = std::process::Command::new(program)
@@ -588,24 +719,32 @@ pub fn serve(ctx: Ctx, opts: Options) -> Result<i32> {
         return Ok(0);
     }
     let launch = Mutex::new(Some((code.clone(), Instant::now())));
-    let (tx, tree) = tokio::sync::watch::channel(crate::state::fingerprint(&ctx.root).unwrap_or_default());
+    let (tx, tree) = tokio::sync::watch::channel(tree_signature(&ctx.root).unwrap_or_default());
+    let (stop_tx, stopping) = tokio::sync::watch::channel(false);
     let root = ctx.root.clone();
-    let s = Arc::new(Shared {
-        ctx,
-        session: Mutex::new(session),
-        _lock: lock,
-        hl: Mutex::new(hl),
-        addr,
-        token: token()?,
-        launch,
-        tree,
-        seen: Mutex::new(Instant::now()),
-    });
     let shown = match addr.ip() {
         ip if ip.is_unspecified() => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port()),
         _ => addr,
     };
     let url = format!("http://{shown}/#code={code}");
+    let launch_file = match opts.open {
+        true => Some(launch_page(&ctx.root, &url)?),
+        false => None,
+    };
+    let s = Arc::new(Shared {
+        ctx,
+        session: Mutex::new(session),
+        _lock: lock,
+        hl: Mutex::new(hl),
+        spans: Mutex::new(HashMap::new()),
+        addr,
+        token: token()?,
+        launch,
+        tree,
+        seen: Mutex::new(Instant::now()),
+        stopping,
+        launch_file,
+    });
     if !addr.ip().is_loopback() {
         eprintln!(
             "revu: warning: listening on {addr}, reachable from other machines. Traffic is not encrypted: \
@@ -618,8 +757,8 @@ pub fn serve(ctx: Ctx, opts: Options) -> Result<i32> {
     let _ = writeln!(out, "revu: reviewing in the browser at {url}");
     let _ = writeln!(out, "revu: the link works once, for {} seconds. Ctrl-C stops the server.", LAUNCH_TTL.as_secs());
     let _ = out.flush();
-    if opts.open {
-        open_browser(&url);
+    if let Some(p) = &s.launch_file {
+        open_browser(&p.to_string_lossy());
     }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let idle = s.clone();
@@ -630,7 +769,7 @@ pub fn serve(ctx: Ctx, opts: Options) -> Result<i32> {
             loop {
                 tokio::time::sleep(WATCH_EVERY).await;
                 let r = root.clone();
-                if let Ok(Ok(fp)) = tokio::task::spawn_blocking(move || crate::state::fingerprint(&r)).await {
+                if let Ok(Ok(fp)) = tokio::task::spawn_blocking(move || tree_signature(&r)).await {
                     tx.send_if_modified(|old| (*old != fp).then(|| *old = fp).is_some());
                 }
             }
@@ -638,16 +777,29 @@ pub fn serve(ctx: Ctx, opts: Options) -> Result<i32> {
         let stop = async move {
             let quiet = async {
                 loop {
-                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                     if idle.seen.lock().expect("lock").elapsed() > IDLE {
-                        break;
+                        break format!("no page open for {} minutes", IDLE.as_secs() / 60);
+                    }
+                    // Nobody opened the link: free the repository for the TUI instead of holding it.
+                    if idle.launch.lock().expect("lock").as_ref().is_some_and(|(_, at)| at.elapsed() >= LAUNCH_TTL) {
+                        break "the link expired without being opened".to_string();
                     }
                 }
             };
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
-                _ = quiet => eprintln!("revu: no page open for {} minutes; stopping.", IDLE.as_secs() / 60),
+                why = quiet => eprintln!("revu: {why}; stopping (your draft is kept)."),
             }
+            // End the pages' waits now rather than in up to 25 seconds; a second Ctrl-C quits at once.
+            let _ = stop_tx.send(true);
+            if let Some(p) = &idle.launch_file {
+                let _ = std::fs::remove_file(p);
+            }
+            tokio::spawn(async {
+                let _ = tokio::signal::ctrl_c().await;
+                std::process::exit(130);
+            });
         };
         axum::serve(listener, router(s)).with_graceful_shutdown(stop).await?;
         Ok::<_, anyhow::Error>(())
