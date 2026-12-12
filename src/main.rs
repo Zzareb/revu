@@ -306,6 +306,12 @@ revu web --no-open            print the link only (SSH, containers)")]
         /// Print the link instead of opening the browser
         #[arg(long)]
         no_open: bool,
+        /// Color theme of the code (see --list-themes)
+        #[arg(long)]
+        theme: Option<String>,
+        /// Discard the saved draft instead of resuming it
+        #[arg(long)]
+        fresh: bool,
     },
     /// Exit 1 if staged changes were not accepted in revu (for a pre-commit hook)
     ///
@@ -693,38 +699,28 @@ fn run() -> Result<i32> {
         Some(Cmd::Annotate { id, text, json }) => cli::annotate(&root, &load()?, id, &text.join(" "), *json),
         Some(Cmd::Reply { item, text, id, json }) => cli::reply(&root, *item, &text.join(" "), id.as_deref(), *json),
         Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref(), &conflicts),
-        Some(Cmd::Web { host, port, allow_remote, no_open }) => web(ctx, host, *port, *allow_remote, *no_open),
+        Some(c @ Cmd::Web { .. }) => web(ctx, c),
         Some(Cmd::Guide | Cmd::Mcp) => unreachable!(),
     }
 }
 
 #[cfg(feature = "web")]
-fn web(
-    ctx: revu::ops::Ctx,
-    host: &Option<String>,
-    port: Option<u16>,
-    allow_remote: bool,
-    no_open: bool,
-) -> Result<i32> {
+fn web(ctx: revu::ops::Ctx, cmd: &Cmd) -> Result<i32> {
+    let Cmd::Web { host, port, allow_remote, no_open, theme, fresh } = cmd else { unreachable!() };
     let w = ctx.config.web.clone();
     let opts = revu::web::Options {
         host: host.clone().or(w.host),
         port: port.or(w.port),
-        allow_remote: allow_remote || w.allow_remote,
+        allow_remote: *allow_remote || w.allow_remote,
         open: !no_open,
-        theme: None,
+        fresh: *fresh,
+        theme: theme.clone(),
     };
     revu::web::serve(ctx, opts)
 }
 
 #[cfg(not(feature = "web"))]
-fn web(
-    _ctx: revu::ops::Ctx,
-    _host: &Option<String>,
-    _port: Option<u16>,
-    _allow_remote: bool,
-    _no_open: bool,
-) -> Result<i32> {
+fn web(_ctx: revu::ops::Ctx, _cmd: &Cmd) -> Result<i32> {
     bail!("this revu was built without the web UI (cargo feature `web`)")
 }
 
@@ -763,13 +759,9 @@ fn tui(
         bail!("the reviewer needs an interactive terminal (agents: see `revu guide`)");
     }
     let hl = Highlighter::new(cli.tui.theme.as_deref().or(config.theme.as_deref()).unwrap_or("OneHalfDark"))?;
-    let scope = format!(
-        "base={} args={:?} U={} untracked={}",
-        base.as_ref().map_or("-", |b| b.name.as_str()),
-        cli.tui.git_args,
-        context,
-        !cli.no_untracked
-    ) + if cli.tui.staged { " staged" } else { "" };
+    let scope = revu::ops::draft_scope(base.as_ref(), &cli.tui.git_args, context, !cli.no_untracked, cli.tui.staged);
+    // One interactive review per repository: `revu web` and a second TUI wait their turn.
+    let _lock = revu::ops::Lock::take(&root, "revu")?;
     let mut ids = cli::hunk_ids(&files);
     let mut review = Review::new(files);
     review.base = base;
