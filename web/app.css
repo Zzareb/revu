@@ -71,8 +71,8 @@ dialog#help dt { color: var(--accent); } dialog#help dd { margin: 0; }
 .hunk.d-reject { border-left: 4px solid var(--del); }
 .hunk.d-improve { border-left: 4px solid var(--warn); }
 .hunk.d-mixed { border-left: 4px solid var(--accent); }
-.hunk.d-reject table.diff { opacity: 0.55; }
-tr.ld-reject td.code { text-decoration: line-through; opacity: 0.6; }
+.hunk.d-reject td.no, .hunk.d-reject td.sign, .hunk.d-reject td.code > span:not(.linebar) { opacity: 0.55; }
+tr.ld-reject td.code > span:not(.linebar) { text-decoration: line-through; opacity: 0.6; }
 tr.ld-accept td.sign::after { content: "✓"; color: var(--add); font-size: 10px; }
 tr.selected td { box-shadow: inset 0 0 0 999px rgba(97, 175, 239, 0.18); }
 td.no { cursor: pointer; }
@@ -96,7 +96,7 @@ tr.split td.code { width: 50%; }
 tr.split td.add { background: var(--add-bg); } tr.split td.del { background: var(--del-bg); }
 tr.split td.code.add .changed { background: var(--add-hl); } tr.split td.code.del .changed { background: var(--del-hl); }
 tr.split td.code.selected { box-shadow: inset 0 0 0 999px rgba(97, 175, 239, 0.18); }
-tr.split td.code.ld-reject { text-decoration: line-through; opacity: 0.6; }
+tr.split td.code.ld-reject > span:not(.linebar) { text-decoration: line-through; opacity: 0.6; }
 td.empty { background: var(--line); }
 table.history { border-collapse: collapse; }
 table.history td { padding: 3px 12px 3px 0; }
@@ -106,3 +106,9 @@ ol.items li { margin-bottom: 8px; } ol.items p { margin: 2px 0; white-space: pre
 pre.markdown { white-space: pre-wrap; background: var(--line); padding: 8px; border-radius: 6px; }
 h3 { font-size: 13px; color: var(--accent); }
 .actions.start { justify-content: flex-start; }
+table.diff td.code { position: relative; }
+.linebar { position: absolute; top: -1px; right: 4px; display: flex; gap: 2px; z-index: 2; }
+.linebar .lb { font: inherit; font-size: 11px; line-height: 1.3; min-width: 22px; padding: 0 4px; cursor: pointer;
+               background: var(--bg); color: var(--fg); border: 1px solid var(--sel); border-radius: 4px; }
+.linebar .lb:hover { border-color: var(--accent); }
+.linebar .lb.acc { color: var(--add); } .linebar .lb.rej { color: var(--del); }

@@ -348,10 +348,14 @@ reject hunks (or selected lines: click a line number, shift-click to extend), co
 overall note, undo, then **Write review**, which applies it and hands the feedback to the agent exactly like `w` in
 the TUI. Decisions change nothing on disk until then; they are kept as a draft shared with the TUI, so closing the tab
 loses nothing. Press `?` for the keys (`a` `r` `u` `A` `R` `c` `C` `z` `n` `N` `J` `K` `>` `L` `w`, ctrl-a / ctrl-r
-for the rest of the file, `s` side by side, `t` next color theme, `p` preview, `f` back to the files, `i` past reviews with the agent's replies, Reopen
+for the rest of the file, `s` side by side, `t` next color theme, `p` preview, `f` back to the files, `b` line buttons, `i` past reviews with the agent's replies, Reopen
 **Copy report**, which copies the review as Markdown to paste anywhere, and **Export JSON** / **Export HTML**, which
 open the review in a new tab in the same formats as `revu export --format json|html`; save it from there). Export
 links carry their own random code, never the session token, are read-only and expire after 10 minutes.
+
+With the mouse, hover any line of the diff: small buttons on its right accept (✓), reject (✗), reset (○) or comment
+(💬) that line, or all the selected lines when it is one of them. Drag over line numbers to select lines (click selects
+one, shift-click extends). `b` turns the line buttons off or on (remembered by the browser).
 
 **Preview** (`p`) opens, in a new tab, what you decided so far as a page for people, without writing anything:
 counts, the overall note, every file with its status, then the hunks with changes requested (to discard or to

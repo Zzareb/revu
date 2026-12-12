@@ -205,6 +205,7 @@ function half(h, hi, li, side) {
   const no = cells[side === "old" ? 0 : 1];
   no.dataset.li = String(li);
   const code = cells[3];
+  code.dataset.li = String(li);
   const cls = { "+": "add", "-": "del", " ": "ctx", "\\": "nonl" }[l.kind];
   no.classList.add(cls);
   code.classList.add(cls);
@@ -275,6 +276,64 @@ function hunkBlock(h, i) {
 
 const hunkComment = (h) => h.comments.find((c) => c.line == null);
 
+// Line buttons: on the line under the mouse (or the selected lines), the actions
+// the keys give, for the mouse. `b` turns them off (kept in this browser).
+const linebar = el("span", { class: "linebar", role: "toolbar", "aria-label": "Line actions" });
+
+/** The hunk index and line of a diff cell, or null. */
+function lineAt(target) {
+  const td = target.closest?.("td.code, td.no");
+  const hunk = td?.closest(".hunk");
+  if (!td || !hunk || td.classList.contains("empty") || td.closest(".comment-row")) return null;
+  const li = td.dataset.li ?? td.parentElement.dataset.li;
+  return li == null ? null : { hi: Number(hunk.dataset.i), li: Number(li), td };
+}
+
+/** The lines the line buttons act on: the selection when the line is in it, else the line. */
+function lineRange(hi, li) {
+  const sel = state.sel;
+  if (sel && sel.hunk === hi) {
+    const [a, b] = [Math.min(sel.a, sel.b), Math.max(sel.a, sel.b)];
+    if (li >= a && li <= b) return [a, b];
+  }
+  return [li, li];
+}
+
+/** Show the line buttons on line `li` of hunk `hi`, in cell `td`. */
+function showLinebar(hi, li, td) {
+  const h = hunkAt(hi);
+  if (!h || !state.lineButtons) return linebar.remove();
+  const [a, b] = lineRange(hi, li);
+  const changes = h.lines.slice(a, b + 1).some((l) => l.kind === "+" || l.kind === "-");
+  const what = a === b ? "this line" : `lines ${a + 1}-${b + 1}`;
+  const act = (fn) => (e) => {
+    e.stopPropagation();
+    state.sel = { hunk: hi, a, b };
+    state.hunk = hi;
+    fn();
+  };
+  const btn = (label, title, cls, fn) => el("button", { type: "button", class: `lb ${cls}`, title, onclick: act(fn) }, label);
+  const existing = h.comments.find((c) => c.line === b);
+  linebar.replaceChildren(
+    ...(changes
+      ? [
+          btn("✓", `Accept ${what} (a)`, "acc", () => decide(hi, "accept")),
+          btn("✗", `Reject ${what}: discard (r)`, "rej", () => decide(hi, "reject")),
+          btn("○", `Reset ${what} to pending (u)`, "", () => decide(hi, "pending")),
+        ]
+      : []),
+    btn("💬", `${existing ? "Edit the comment on" : "Comment on"} ${what} (c)`, "", () => editComment(h, b, a < b ? a : null, existing?.text || "")),
+  );
+  if (linebar.parentElement !== td) td.append(linebar);
+}
+
+function toggleLineButtons() {
+  state.lineButtons = !state.lineButtons;
+  localStorage.setItem("revu-linebar", state.lineButtons ? "" : "off");
+  if (!state.lineButtons) linebar.remove();
+  toast(state.lineButtons ? "Line buttons on (hover a line)." : "Line buttons off (b turns them back on).");
+}
+
 function renderFile(scroll = false) {
   const f = state.data;
   if (!f) return;
@@ -291,6 +350,13 @@ function renderFile(scroll = false) {
   $("view").replaceChildren(title, ...f.hunks.map(hunkBlock));
   if (scroll) focusHunk(state.hunk, false);
   else $("view").scrollTop = top;
+  // Keep the line buttons on the selection, where the mouse is.
+  const sel = state.sel;
+  if (sel) {
+    const b = Math.max(sel.a, sel.b);
+    const td = $(`hunk-${sel.hunk}`)?.querySelector(`tr[data-li="${b}"] td.code, td.code[data-li="${b}"]`);
+    if (td) showLinebar(sel.hunk, b, td);
+  }
 }
 
 async function openFile(i, hunk = 0) {
@@ -737,6 +803,7 @@ const KEYS = [
     ],
   ],
   ["Comment", [["c", "comment on the hunk or the selected lines"], ["C", "overall note for the agent"]]],
+  ["Mouse", [["hover a line", "✓ ✗ ○ 💬: accept, reject, reset, comment that line or the selected lines"], ["drag line numbers", "select lines"], ["b", "line buttons on / off"]]],
   ["View", [["f Esc", "back to the files"], ["p", "preview: accepted, changes requested, undecided (new tab, writes nothing)"], ["s", "side by side / unified"], ["t", "next color theme"], ["i", "past reviews, replies, Copy report, Export"]]],
   ["Review", [["w", "write the review (apply and hand it to the agent; on the files, once something changed)"], ["L", "reload from disk, keeping decisions"]]],
   ["Help", [["? F1", "this help"]]],
@@ -806,6 +873,7 @@ document.addEventListener("keydown", (e) => {
     renderFile();
   } else if (k === "i") showHistory();
   else if (k === "t") cycleTheme();
+  else if (k === "b") toggleLineButtons();
   else if (k === "Escape" && state.sel) {
     state.sel = null;
     renderFile();
@@ -815,7 +883,31 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
 });
 
+document.addEventListener("mouseover", (e) => {
+  if (!state.lineButtons || e.target.closest(".linebar")) return;
+  const at = lineAt(e.target);
+  if (at) showLinebar(at.hi, at.li, at.td.classList.contains("code") ? at.td : at.td.parentElement.querySelector("td.code"));
+});
+
+// Drag over line numbers to select lines (a click selects one, as before).
+let drag = null;
+document.addEventListener("mousedown", (e) => {
+  const at = e.button === 0 && e.target.closest("td.no") ? lineAt(e.target) : null;
+  drag = at && !e.shiftKey ? at : null;
+  if (drag) e.preventDefault(); // no text selection while dragging
+});
+document.addEventListener("mouseup", (e) => {
+  const from = drag;
+  drag = null;
+  const at = from && lineAt(e.target);
+  if (!at || at.hi !== from.hi || at.li === from.li) return; // a click: the click handler selects
+  state.sel = { hunk: from.hi, a: from.li, b: at.li };
+  state.hunk = from.hi;
+  renderFile();
+});
+
 document.addEventListener("click", (e) => {
+  if (e.target.closest(".linebar")) return;
   const b = e.target.closest("#files button");
   if (b) return openFile(Number(b.dataset.i));
   const no = e.target.closest("td.no");
@@ -842,6 +934,7 @@ async function start() {
   $("history").addEventListener("click", showHistory);
   $("changed").addEventListener("click", reload);
   state.split = !!store.getItem("revu-split");
+  state.lineButtons = localStorage.getItem("revu-linebar") !== "off";
   try {
     token = await login();
     const review = await api("review");
