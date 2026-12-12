@@ -302,7 +302,7 @@ enum Cmd {
 revu web --no-open            print the link only (SSH, containers)\n\nA written review can be copied as Markdown or \
 opened in a new tab as JSON or HTML (Export JSON / Export HTML, as revu export --format).\n\nPreview (p) opens \
 the decisions so far in a new tab, as a page for people (accepted, changes requested, undecided), and writes nothing. \
-f or Esc goes back to the files. Hovering a line shows buttons to accept, reject, reset or comment it \
+f or Esc goes back to the files. Hovering a line shows buttons to accept, reject, reset, improve or comment it \
 (or the selected lines); b hides them.")]
     Web {
         /// Address to listen on (default 127.0.0.1). Not a loopback address: needs --allow-remote
