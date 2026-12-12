@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.3
+
+### Fixed
+- Pressing `t` crashed on the "Visual Studio Dark+" theme, which the bundled theme set no longer has. `t` now only
+  cycles themes that exist (Catppuccin Mocha and Latte took its place).
+- A crash left the terminal sending mouse escape codes to the shell; the panic hook now turns mouse capture and
+  bracketed paste off too.
+- Colors were garbled in terminals without 24-bit color (Terminal.app on macOS). revu now uses the nearest of the
+  256 standard colors unless `COLORTERM` is `truecolor` or `24bit`; `REVU_COLORS=256` or `REVU_COLORS=truecolor`
+  overrides the guess.
+
 ## 0.8.2
 
 ### Added

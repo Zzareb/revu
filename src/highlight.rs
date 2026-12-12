@@ -18,11 +18,12 @@ const CYCLE: &[&str] = &[
     "gruvbox-dark",
     "Monokai Extended",
     "Solarized (dark)",
-    "Visual Studio Dark+",
+    "Catppuccin Mocha",
     "TwoDark",
     "OneHalfLight",
     "GitHub",
     "gruvbox-light",
+    "Catppuccin Latte",
     "Solarized (light)",
 ];
 
@@ -141,12 +142,18 @@ impl Highlighter {
     }
 
     pub fn theme(&self) -> &Theme {
-        &self.themes.themes[&self.name]
+        // A missing name (never expected) falls back instead of crashing the TUI.
+        self.themes.themes.get(&self.name).or_else(|| self.themes.themes.values().next()).expect("bundled themes")
     }
 
     /// Next theme for `t`: the usual bundled ones, then your own.
     pub fn cycle(&mut self) {
-        let all: Vec<&str> = CYCLE.iter().copied().chain(self.custom.iter().map(String::as_str)).collect();
+        let all: Vec<&str> = CYCLE
+            .iter()
+            .copied()
+            .chain(self.custom.iter().map(String::as_str))
+            .filter(|n| self.themes.themes.contains_key(*n))
+            .collect();
         let i = all.iter().position(|n| *n == self.name).map_or(0, |i| (i + 1) % all.len());
         self.name = all[i].to_string();
     }

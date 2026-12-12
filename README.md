@@ -299,6 +299,9 @@ Hunk ids depend on the context, so agents and people sharing a `.revu.toml` see 
 **Themes.** revu ships the 25+ syntax themes of [bat](https://github.com/sharkdp/bat) (`revu --list-themes`).
 Pick one with `--theme`, `theme = "..."` in the config, or press `t` in the reviewer to cycle through the usual
 dark and light ones. The interface (backgrounds of added and removed lines, cursor, badges) follows the theme.
+Themes use 24-bit color when the terminal says it has it (`COLORTERM=truecolor`, as in iTerm2, WezTerm, kitty,
+Ghostty), else the nearest of the 256 standard colors (macOS Terminal.app). Force either with `REVU_COLORS=truecolor`
+or `REVU_COLORS=256`.
 
 **Your own theme.** Any TextMate / Sublime `.tmTheme` file works: drop it in `~/.config/revu/themes/` and it is
 listed by `--list-themes`, cycled by `t` and selected by its file name (`theme = "my-theme"`). You can also give a
