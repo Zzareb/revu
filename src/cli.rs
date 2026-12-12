@@ -415,10 +415,11 @@ pub fn status(
     }
     let line = match (&st, live) {
         (Some(st), Live::Open) => format!(
-            "open ({}{}): {} rejected, {} accepted. Read it with `revu feedback`.",
+            "open ({}{}): {} rejected{}, {} accepted. Read it with `revu feedback`.",
             state::ago(st.created),
             st.base.as_ref().map(|b| format!(", branch review against {b}")).unwrap_or_default(),
             st.rejected,
+            if st.improve > 0 { format!(" ({} to improve)", st.improve) } else { String::new() },
             st.accepted
         ),
         (Some(st), Live::Stale) => format!(

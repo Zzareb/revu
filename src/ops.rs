@@ -231,6 +231,7 @@ pub fn review_json(root: &Path, st: Option<&state::ReviewState>, live: Live, wit
         v["accepted"] = json!(st.accepted);
         v["rejected"] = json!(st.rejected);
         v["pending"] = json!(st.pending);
+        v["improve"] = json!(st.improve);
         v["path"] =
             json!(state::history_path(root, &st.id).strip_prefix(root).unwrap_or(Path::new("")).display().to_string());
         if let Some(d) = st.done_at {
@@ -546,15 +547,17 @@ fn decision_str(d: Decision) -> &'static str {
         Decision::Pending => "pending",
         Decision::Accept => "accept",
         Decision::Reject => "reject",
+        Decision::Improve => "improve",
         Decision::Mixed => "mixed",
     }
 }
 
-/// `accept`, `reject` or `pending`.
+/// `accept`, `reject` (and discard), `improve` (reject, keep for the agent) or `pending`.
 pub fn parse_decision(s: &str) -> Option<Decision> {
     match s {
         "accept" => Some(Decision::Accept),
         "reject" => Some(Decision::Reject),
+        "improve" => Some(Decision::Improve),
         "pending" => Some(Decision::Pending),
         _ => None,
     }
@@ -728,13 +731,14 @@ impl Session {
                     crate::review::FileStatus::Pending => "pending",
                     crate::review::FileStatus::Accepted => "accepted",
                     crate::review::FileStatus::Rejected => "rejected",
+                    crate::review::FileStatus::Improve => "improve",
                     crate::review::FileStatus::Mixed => "mixed",
                 };
                 json!({ "path": f.path, "kind": f.label(), "hunks": f.hunks.len(), "added": f.adds, "removed": f.dels,
                         "status": status, "accepted": fa, "rejected": fr, "pending": fp })
             })
             .collect();
-        json!({ "accepted": a, "rejected": r, "pending": p, "note": self.review.note, "files": files,
+        json!({ "accepted": a, "rejected": r, "pending": p, "improve": self.review.improve_count(), "note": self.review.note, "files": files,
                 "dirty": self.review.dirty(), "undo": !self.undo.is_empty() })
     }
 

@@ -252,6 +252,12 @@ fn decide_comment_undo_and_write_the_review() {
     let (_, out) = api(&s, &t, "POST", "undo", "{}");
     assert_eq!(out["undone"], true);
     assert_eq!(out["summary"]["accepted"], 0);
+    // Improve (reject, keep in place) is a decision of its own, undone the same way.
+    let (st, out) = api(&s, &t, "PUT", &format!("hunks/{id}/decision"), r#"{"decision":"improve"}"#);
+    assert_eq!(st, 200, "{out}");
+    assert_eq!(out["hunk"]["decision"], "improve");
+    assert_eq!((out["summary"]["rejected"].as_u64(), out["summary"]["improve"].as_u64()), (Some(1), Some(1)));
+    api(&s, &t, "POST", "undo", "{}");
     let (st, out) = api(&s, &t, "PUT", &format!("hunks/{id}/comment"), r#"{"text":"keep two lowercase","line":1}"#);
     assert_eq!(st, 200, "{out}");
     assert_eq!(out["hunk"]["comments"][0]["text"], "keep two lowercase");

@@ -38,7 +38,9 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
     let dir = state::ensure_dir(root)?;
     let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let mut out = Outcome::default();
-    if !review.decisions.iter().flatten().any(|d| *d != Decision::Pending) {
+    // "Improve" leaves a hunk as it is, like pending: only accept and reject change files.
+    let acts = |d: &Decision| !matches!(d, Decision::Pending | Decision::Improve);
+    if !review.decisions.iter().flatten().any(acts) {
         return Ok(out);
     }
     let full: Vec<u8> = review
@@ -57,7 +59,10 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
     // person saw are not the file's content any more, so leave them alone.
     let moved = stamp::changed_paths(root, &review.stamps);
     for (i, f) in review.files.iter().enumerate() {
-        if moved.contains(&f.path) && review.decisions[i].iter().any(|d| *d != Decision::Pending) {
+        if !review.decisions[i].iter().any(acts) {
+            continue;
+        }
+        if moved.contains(&f.path) {
             out.errors.push(format!(
                 "{}: changed after the review was loaded; its decisions were not applied (run revu again)",
                 f.path
@@ -74,7 +79,7 @@ pub fn apply(root: &Path, review: &Review) -> Result<Outcome> {
         .files
         .iter()
         .enumerate()
-        .filter(|(i, f)| review.decisions[*i].iter().any(|d| *d != Decision::Pending) && !out.failed.contains(&f.path))
+        .filter(|(i, f)| review.decisions[*i].iter().any(acts) && !out.failed.contains(&f.path))
         .map(|(_, f)| f.path.clone())
         .collect();
     // What an accept staged counts as reviewed for `revu check` (branch reviews stage nothing).
@@ -107,7 +112,12 @@ pub fn write(root: &Path, review: &Review, apply_changes: bool) -> Result<Outcom
     }
     let base = review.base.as_ref().map(|b| b.name.as_str());
     let stamps = stamp::take_all(root, review.files.iter().map(|f| f.path.as_str()));
-    let details = state::Details { items, note: review.note.trim().to_string(), comments: line_comments(review) };
+    let details = state::Details {
+        items,
+        improve: review.improve_count(),
+        note: review.note.trim().to_string(),
+        comments: line_comments(review),
+    };
     out.review = Some(state::record(root, &md, apply_changes, review.counts(), base, stamps, details)?);
     out.feedback = state::feedback_path(root);
     Ok(out)
@@ -142,17 +152,24 @@ pub fn line_comments(review: &Review) -> Vec<state::LineComment> {
                     .and_then(|s| at(&h.lines[*s]))
                     .filter(|(s, n)| *s == side && *n < line)
                     .map(|(_, n)| n);
-                let rejected = matches!(review.decisions[fi][hi], Decision::Reject);
-                let body = if rejected { format!("**Rejected.** {body}") } else { body.clone() };
+                let body = match review.decisions[fi][hi] {
+                    Decision::Reject => format!("**Rejected.** {body}"),
+                    Decision::Improve => format!("**To improve.** {body}"),
+                    _ => body.clone(),
+                };
                 out.push(state::LineComment { path: f.path.clone(), side: side.into(), line, start_line, body });
                 commented = true;
             }
-            let rejected = review.decisions[fi][hi] == Decision::Reject
+            let rejected = matches!(review.decisions[fi][hi], Decision::Reject | Decision::Improve)
                 || (review.decisions[fi][hi] == Decision::Mixed
                     && review.line_decisions(fi, hi).contains(&Decision::Reject));
             if rejected && !commented {
                 if let Some((side, line)) = first_change {
-                    let body = "**Rejected** (no reason given).".to_string();
+                    let body = if review.decisions[fi][hi] == Decision::Improve {
+                        "**To improve** (no reason given).".to_string()
+                    } else {
+                        "**Rejected** (no reason given).".to_string()
+                    };
                     out.push(state::LineComment {
                         path: f.path.clone(),
                         side: side.into(),

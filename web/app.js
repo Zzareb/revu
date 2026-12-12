@@ -97,7 +97,7 @@ function applyTheme(t) {
 // What the page shows: the file list, the open file, the current hunk and a line selection.
 const state = { summary: null, file: -1, data: null, hunk: 0, sel: null, version: "", split: false, fp: "" };
 
-const MARK = { accepted: "✓", rejected: "✗", mixed: "◐", pending: "○", accept: "✓", reject: "✗", pending_: "○" };
+const MARK = { accepted: "✓", rejected: "✗", improve: "↻", mixed: "◐", pending: "○", accept: "✓", reject: "✗", pending_: "○" };
 
 function setSummary(s) {
   if (!s) return;
@@ -107,6 +107,7 @@ function setSummary(s) {
     " ",
     el("span", { class: "rej" }, `✗ ${s.rejected}`),
     " ",
+    s.improve ? el("span", { class: "imp", title: "of the rejected: to improve" }, `↻ ${s.improve} `) : "",
     el("span", { class: "dim" }, `○ ${s.pending}`),
   );
   $("undo").disabled = !s.undo;
@@ -198,7 +199,8 @@ function hunkBlock(h, i) {
     el("span", { class: "header" }, h.header),
     el("span", { class: "counts" }, el("span", { class: "add" }, `+${h.added}`), " ", el("span", { class: "del" }, `-${h.removed}`)),
     btn("Accept", "a", () => decide(i, "accept"), "acc"),
-    btn("Reject", "r", () => decide(i, "reject"), "rej"),
+    btn("Reject", "r: reject and discard (reverted on write)", () => decide(i, "reject"), "rej"),
+    btn("Improve", "m: reject to improve (kept for the agent, with your note)", () => improve(i), "imp"),
     btn("Reset", "u", () => decide(i, "pending")),
     btn("Comment", "c", () => editComment(h, null, null, hunkComment(h)?.text || "")),
   );
@@ -255,6 +257,7 @@ function renderFile(scroll = false) {
     el("h2", {}, f.path, " ", el("span", { class: "dim" }, `(${f.kind})`)),
     el("button", { type: "button", class: "btn acc", title: "A", onclick: () => decideMany("file", "accept") }, "Accept file"),
     el("button", { type: "button", class: "btn rej", title: "R", onclick: () => decideMany("file", "reject") }, "Reject file"),
+    el("button", { type: "button", class: "btn imp", title: "M", onclick: () => decideMany("file", "improve") }, "Improve file"),
     el("button", { type: "button", class: "btn", title: "ctrl-a: pending hunks without a comment", onclick: () => decideMany("rest", "accept") }, "Accept rest"),
   );
   $("view").replaceChildren(title, ...f.hunks.map(hunkBlock));
@@ -374,38 +377,51 @@ function decideMany(scope, decision) {
   });
 }
 
+/** m: reject hunk i (whole) to improve; without a comment on it, ask what to change. */
+function improve(i) {
+  if (!state.data) return;
+  if (i === null) i = state.hunk;
+  const h = hunkAt(i);
+  if (!h) return;
+  state.sel = null;
+  if (h.comments.length) return decide(i, "improve");
+  editComment(h, null, null, "", "improve");
+}
+
 /** Open the comment editor on a hunk (line null), a line or lines start..line. */
-function editComment(h, line, start, text) {
+function editComment(h, line, start, text, then = null) {
   const i = state.data.hunks.indexOf(h);
   const d = $("editor");
   const where = line == null ? `hunk ${h.id}` : start != null ? `lines ${start + 1}-${line + 1} of ${h.id}` : `line ${line + 1} of ${h.id}`;
   const area = el("textarea", { rows: "5", "aria-label": "Comment" });
   area.value = text || "";
-  const save = async (thenReject) => {
+  // `decision` ("reject" or "improve"): also decide the hunk once the comment is saved.
+  const save = async (decision) => {
     d.close();
     await guarded(async () => {
       const out = await api(`hunks/${h.id}/comment`, "PUT", { text: area.value, line, start });
       state.sel = null;
       update(out);
-      if (thenReject) decide(i, "reject"); // queued after this one (awaiting it here would wait forever)
+      if (decision) decide(i, decision); // queued after this one (awaiting it here would wait forever)
     });
   };
   area.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      save(e.altKey);
+      save(e.altKey ? "reject" : then);
     }
   });
   d.replaceChildren(
-    el("h2", {}, `Comment on ${where}`),
+    el("h2", {}, then === "improve" ? `To improve: what should change in ${where}?` : `Comment on ${where}`),
     area,
     el(
       "p",
       { class: "actions" },
       el("span", { class: "dim" }, "Enter saves · Shift-Enter new line · Alt-Enter saves and rejects · empty removes"),
       el("button", { type: "button", class: "btn", onclick: () => d.close() }, "Cancel"),
-      el("button", { type: "button", class: "btn rej", onclick: () => save(true) }, "Save and reject"),
-      el("button", { type: "button", class: "btn primary", onclick: () => save(false) }, "Save"),
+      el("button", { type: "button", class: "btn rej", title: "reverted on write", onclick: () => save("reject") }, "Save and reject"),
+      el("button", { type: "button", class: "btn imp", title: "kept for the agent", onclick: () => save("improve") }, "Save and improve"),
+      el("button", { type: "button", class: "btn primary", onclick: () => save(then) }, "Save"),
     ),
   );
   d.showModal();
@@ -470,8 +486,8 @@ function confirmSubmit() {
     el(
       "p",
       {},
-      `Accepted hunks are staged, rejected ones are reverted (backed up first, revu undo puts them back), and the review is written for the agent: `,
-      el("strong", {}, `✓ ${s.accepted}  ✗ ${s.rejected}  ○ ${s.pending}`),
+      `Accepted hunks are staged, rejected ones are reverted (backed up first, revu undo puts them back), those to improve stay as they are, unstaged, and the review is written for the agent: `,
+      el("strong", {}, `✓ ${s.accepted}  ✗ ${s.rejected}${s.improve ? ` (↻ ${s.improve} to improve)` : ""}  ○ ${s.pending}`),
       ".",
     ),
     el(
@@ -654,9 +670,10 @@ const KEYS = [
   [
     "Decide",
     [
-      ["a r", "accept / reject the hunk (or the selected lines)"],
+      ["a r", "accept / reject the hunk (or the selected lines); reject discards it"],
+      ["m", "reject to improve: kept for the agent, asks what to change"],
       ["u", "reset to pending"],
-      ["A R", "accept / reject the whole file"],
+      ["A R M", "accept / reject / improve the whole file"],
       ["ctrl-a ctrl-r", "accept / reject the rest of the file"],
       ["z", "undo"],
       ["click a line number", "select lines; shift-click extends"],
@@ -717,9 +734,11 @@ document.addEventListener("keydown", (e) => {
   else if (k === ">") guarded(nextPending);
   else if (k === "a" && state.data) decide(null, "accept");
   else if (k === "r" && state.data) decide(null, "reject");
+  else if (k === "m" && state.data) improve(null);
   else if (k === "u" && state.data) decide(null, "pending");
   else if (k === "A" && state.data) decideMany("file", "accept");
   else if (k === "R" && state.data) decideMany("file", "reject");
+  else if (k === "M" && state.data) decideMany("file", "improve");
   else if (k === "c" && state.data) commentKey();
   else if (k === "C") editNote();
   else if (k === "z") undo();

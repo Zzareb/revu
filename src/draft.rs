@@ -86,6 +86,7 @@ fn add_decisions(d: &mut Draft, review: &Review, ids: &[Vec<String>], keep: impl
             let v = match x {
                 Decision::Accept => "accept".to_string(),
                 Decision::Reject => "reject".to_string(),
+                Decision::Improve => "improve".to_string(),
                 Decision::Mixed => format!("lines:{}", encode_lines(&review.line_decisions(f, h))),
                 Decision::Pending => continue,
             };
@@ -148,7 +149,11 @@ pub fn restore(review: &mut Review, ids: &[Vec<String>], d: &Draft) -> Restored 
             }
             review.set_lines(f, h, ds);
         } else {
-            review.decisions[f][h] = if v == "reject" { Decision::Reject } else { Decision::Accept };
+            review.decisions[f][h] = match v.as_str() {
+                "reject" => Decision::Reject,
+                "improve" => Decision::Improve,
+                _ => Decision::Accept,
+            };
         }
         r.decisions += 1;
     }

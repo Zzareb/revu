@@ -78,9 +78,10 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         "Decide",
         &[
             ("a r", "accept / reject hunk, go to next pending"),
+            ("m", "reject to improve: kept, asks for a note"),
             ("u", "reset hunk to pending"),
-            ("A R", "accept / reject the whole file"),
-            ("", "(file list: a r whole file, A R U its"),
+            ("A R M", "accept / reject / improve whole file"),
+            ("", "(file list: a r m whole file, A R M U its"),
             ("", "whole directory)"),
             ("ctrl-a ctrl-r", "accept / reject the rest: pending hunks"),
             ("", "without a comment (file list: all listed"),
@@ -179,6 +180,8 @@ pub struct App {
     pub anchor: Option<(usize, usize, usize)>,
     /// Decisions and comments before each change, for `z`.
     pub undo: Vec<Snapshot>,
+    /// The hunk `m` asked a note for: saving the note goes on to the next pending hunk.
+    advance_on_save: Option<usize>,
     /// First line of the comment being typed, when it covers a selection.
     pending_range: Option<usize>,
     /// The agent's answers to the last review: its id, then each item and its answer.
@@ -325,6 +328,7 @@ impl App {
             split: false,
             anchor: None,
             undo: Vec::new(),
+            advance_on_save: None,
             pending_range: None,
             replies: None,
             help_scroll: 0,
@@ -601,6 +605,22 @@ impl App {
         self.advance(h);
     }
 
+    /// `m`: reject the hunk to improve (whole hunk, even with a selection). Without a comment on it, open one
+    /// on the hunk: the agent needs to know what to change.
+    fn improve(&mut self) {
+        self.anchor = None;
+        let h = self.current_hunk();
+        self.review.decide(self.file, h, Decision::Improve);
+        if self.review.has_comment(self.file, h) {
+            self.advance(h);
+            return;
+        }
+        let k = (self.file, h, None);
+        self.pending_range = None;
+        self.advance_on_save = Some(h);
+        self.start_input(String::new(), Mode::Comment(k));
+    }
+
     /// Decide the rest of the current file (pending hunks without a comment), then go on to the next pending hunk.
     /// In the file list: the rest of every listed file (all of them, or those the filter keeps).
     fn decide_rest(&mut self, d: Decision) {
@@ -761,8 +781,12 @@ impl App {
                         }
                     }
                     self.pending_range = None;
+                    if let Some(h) = self.advance_on_save.take().filter(|_| k.0 == self.file && !alt) {
+                        self.advance(h);
+                    }
                 } else if self.mode == Mode::Normal {
                     self.pending_range = None;
+                    self.advance_on_save = None;
                 }
             }
             Mode::Note => {
@@ -946,12 +970,17 @@ impl App {
                 self.review.decide_file(self.file, Decision::Reject);
                 self.goto_file(next);
             }
+            KeyCode::Char('m') => {
+                self.review.decide_file(self.file, Decision::Improve);
+                self.goto_file(next);
+            }
             KeyCode::Char('u') => self.review.decide_file(self.file, Decision::Pending),
             // Upper case: every listed file in the current file's directory (and below).
-            KeyCode::Char(c @ ('A' | 'R' | 'U')) => {
+            KeyCode::Char(c @ ('A' | 'R' | 'M' | 'U')) => {
                 let d = match c {
                     'A' => Decision::Accept,
                     'R' => Decision::Reject,
+                    'M' => Decision::Improve,
                     _ => Decision::Pending,
                 };
                 let dir = dir_of(&self.review.files[self.file].path).to_string();
@@ -962,6 +991,7 @@ impl App {
                 let what = match d {
                     Decision::Accept => "accepted",
                     Decision::Reject => "rejected",
+                    Decision::Improve => "to improve",
                     _ => "back to pending",
                 };
                 self.message = Some(format!("{} file(s) in {shown} {what}.", files.len()));
@@ -1071,13 +1101,18 @@ impl App {
             KeyCode::Tab | KeyCode::BackTab => self.focus = Focus::Files,
             KeyCode::Char('a') => self.decide(Decision::Accept),
             KeyCode::Char('r') => self.decide(Decision::Reject),
+            KeyCode::Char('m') => self.improve(),
             KeyCode::Char('u') if self.anchor.is_some() => self.decide(Decision::Pending),
             KeyCode::Char('u') => {
                 let h = self.current_hunk();
                 self.review.decide(self.file, h, Decision::Pending);
             }
-            KeyCode::Char('A') | KeyCode::Char('R') => {
-                let d = if key.code == KeyCode::Char('A') { Decision::Accept } else { Decision::Reject };
+            KeyCode::Char('A') | KeyCode::Char('R') | KeyCode::Char('M') => {
+                let d = match key.code {
+                    KeyCode::Char('A') => Decision::Accept,
+                    KeyCode::Char('R') => Decision::Reject,
+                    _ => Decision::Improve,
+                };
                 self.review.decide_file(self.file, d);
                 let last = self.review.files[self.file].hunks.len() - 1;
                 self.advance(last);

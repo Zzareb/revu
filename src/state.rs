@@ -35,6 +35,9 @@ pub struct ReviewState {
     pub accepted: usize,
     pub rejected: usize,
     pub pending: usize,
+    /// Of the rejected hunks, those left in place for the agent to improve.
+    #[serde(default)]
+    pub improve: usize,
     /// The base branch for branch reviews (`revu --base <name>`).
     #[serde(default)]
     pub base: Option<String>,
@@ -77,6 +80,8 @@ pub struct LineComment {
 #[derive(Clone, Debug, Default)]
 pub struct Details {
     pub items: Vec<String>,
+    /// Rejected hunks left in place to improve.
+    pub improve: usize,
     pub note: String,
     pub comments: Vec<LineComment>,
 }
@@ -318,6 +323,7 @@ pub fn record(
         accepted: counts.0,
         rejected: counts.1,
         pending: counts.2,
+        improve: details.improve,
         base: base.map(str::to_string),
         files,
         read: false,
@@ -441,6 +447,7 @@ pub fn history(root: &Path) -> Result<Vec<(ReviewState, Standing)>> {
                     accepted: 0,
                     rejected: 0,
                     pending: 0,
+                    improve: 0,
                     base: None,
                     files: Vec::new(),
                     read: false,
