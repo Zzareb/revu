@@ -36,6 +36,8 @@ fn tm_theme(bg: &str, fg: &str) -> String {
 }
 
 fn screen(app: &mut App) -> (String, ratatui::buffer::Buffer) {
+    // These tests check exact RGB colours, which a terminal without COLORTERM would get as 256 colours.
+    unsafe { std::env::set_var("REVU_COLORS", "truecolor") };
     let mut t = Terminal::new(TestBackend::new(80, 12)).unwrap();
     t.draw(|f| ui::render(f, app)).unwrap();
     let buf = t.backend().buffer().clone();
@@ -129,4 +131,32 @@ fn ascii_icons_and_overridden_colors_are_drawn() {
     let title = (0..80).find(|&x| buf[(x, 0)].symbol() == "r").unwrap();
     assert_eq!(buf[(title, 0)].bg, Color::Rgb(255, 136, 0));
     assert_eq!(buf[(79, 9)].bg, Color::Reset, "{out}");
+}
+
+#[test]
+fn cycling_through_every_theme_never_crashes() {
+    let mut hl = Highlighter::with_themes_dir("OneHalfDark", None).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        hl.cycle();
+        let _ = hl.theme();
+        seen.push(hl.name().to_string());
+        assert!(Highlighter::theme_names().contains(&hl.name().to_string()), "{} is a real theme", hl.name());
+    }
+    seen.sort();
+    seen.dedup();
+    assert!(seen.len() >= 10, "t cycles through the bundled themes: {seen:?}");
+}
+
+#[test]
+fn rgb_maps_to_the_nearest_256_colour() {
+    assert_eq!(ui::indexed(Color::Rgb(0, 0, 0)), Color::Indexed(16));
+    assert_eq!(ui::indexed(Color::Rgb(255, 255, 255)), Color::Indexed(231));
+    assert_eq!(ui::indexed(Color::Rgb(255, 0, 0)), Color::Indexed(196));
+    assert_eq!(ui::indexed(Color::Rgb(40, 42, 44)), Color::Indexed(235), "greys use the grey ramp");
+    assert_eq!(ui::indexed(Color::Blue), Color::Blue, "named colours are kept");
+    let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 2, 1));
+    buf[(0, 0)].set_fg(Color::Rgb(255, 0, 0)).set_bg(Color::Rgb(0, 0, 0));
+    ui::to_256(&mut buf);
+    assert_eq!((buf[(0, 0)].fg, buf[(0, 0)].bg), (Color::Indexed(196), Color::Indexed(16)));
 }
