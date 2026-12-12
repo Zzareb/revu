@@ -358,9 +358,16 @@ revu web --port 7420 --no-open   # fixed port, print the link only (SSH: forward
 revu web --fresh             # start over instead of resuming the draft
 ```
 
-The link printed at start works once, for 60 seconds: the page swaps it for a session token held only in memory,
-sent with every request. The server answers only to `localhost` or an IP address with its own port (no domain names,
-which stops DNS rebinding), refuses requests from other sites, and sends a strict Content-Security-Policy.
+The link printed at start works once, for 60 seconds: the page swaps it for a session token, kept in the tab's
+sessionStorage (a reload keeps it; another tab needs a new link). The browser is sent to the link through
+`.revu/web-launch.html`, readable only by you, so the code is not on a command line other accounts can see. If
+nobody opens the link in time, the server stops and frees the repository for the TUI. The server answers only to
+`localhost` or an IP address with its own port (no domain names, which stops DNS rebinding), refuses requests from
+other sites, and sends a strict Content-Security-Policy. Ctrl-C stops it at once (press it twice if a request is
+still running); your draft is kept.
+
+To review from another machine, prefer an SSH tunnel to plain HTTP: `ssh -L 7420:127.0.0.1:7420 host`, then
+`revu web --port 7420 --no-open` on the host and open the printed link locally.
 
 `--host <ip>` listens elsewhere. Anything but a loopback address needs `--allow-remote` too and prints a warning:
 traffic is plain HTTP, so anyone on that network can read the diff and the token. Defaults can go under `[web]`

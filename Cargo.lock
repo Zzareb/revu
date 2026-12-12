@@ -1589,6 +1589,7 @@ dependencies = [
  "clap",
  "getrandom 0.4.4",
  "globset",
+ "libc",
  "md-5",
  "ratatui",
  "serde",
