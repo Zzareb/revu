@@ -353,6 +353,32 @@ fn events_report_the_agents_edits_and_history_lists_reviews() {
     let (st, one) = api(&s, &t, "GET", &format!("reviews/{id}"), "");
     assert_eq!(st, 200);
     assert!(one["markdown"].as_str().unwrap().contains("Code review feedback"));
+
+    // Export: a token-checked POST gives a link with its own code; the link serves the review read-only.
+    assert_eq!(api(&s, &t, "POST", &format!("reviews/{id}/export"), r#"{"format":"xml"}"#).0, 400);
+    assert_eq!(api(&s, &t, "POST", &format!("reviews/{id}/export"), r#"{"format":"json"}"#).0, 200);
+    let (st, _, _) = send(
+        s.port,
+        "POST",
+        &format!("/api/v1/reviews/{id}/export"),
+        &[("Origin", &origin(s.port)), ("Content-Type", "application/json")],
+        r#"{"format":"json"}"#,
+    );
+    assert_eq!(st, 401, "export links need the token");
+    let (_, link) = api(&s, &t, "POST", &format!("reviews/{id}/export"), r#"{"format":"json"}"#);
+    let url = link["url"].as_str().unwrap();
+    assert!(url.starts_with("/export/") && !url.contains(&t), "{url}");
+    let (st, head, body) = send(s.port, "GET", url, &[], "");
+    assert_eq!(st, 200, "{body}");
+    assert!(head.to_lowercase().contains("application/json"), "{head}");
+    let doc: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(doc["id"], id.as_str());
+    let (_, link) = api(&s, &t, "POST", &format!("reviews/{id}/export"), r#"{"format":"html"}"#);
+    let (st, head, body) = send(s.port, "GET", link["url"].as_str().unwrap(), &[], "");
+    assert_eq!(st, 200);
+    assert!(head.contains("style-src 'unsafe-inline'") && !head.contains("script-src"), "{head}");
+    assert!(body.starts_with("<!DOCTYPE html>") && body.contains(&id), "{body}");
+    assert_eq!(send(s.port, "GET", "/export/0123abcd", &[], "").0, 404);
 }
 
 #[test]
