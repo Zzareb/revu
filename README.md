@@ -244,6 +244,8 @@ The mouse works too (click a file or a line, wheel to scroll), and `Tab` in an e
 revu undo              # put back what the last write (or accept / reject) changed; --list, --force
 revu commit            # commit what is staged, with a message built from the review; --edit, --dry-run
 revu export            # post the review on the branch's GitHub pull request, inline comments included
+revu export --format html   # save the review as one page to share: .revu/review-<id>.html, or -o FILE
+revu export --format json   # the review as a versioned JSON document for scripts; --schema prints its schema
 revu clean             # delete old backups, trash and reviews; --keep 20 --days 30 --dry-run
 ```
 
@@ -255,6 +257,18 @@ accepts comments on lines that are part of the pull request. It reads the reposi
 with the [`gh`](https://cli.github.com) CLI when it is installed and signed in, otherwise with curl and a token from
 `GH_TOKEN` or `GITHUB_TOKEN`. With neither, it saves the request to `.revu/github-review.json` and prints the command
 to post it. `--dry-run` prints the request.
+
+`revu export --format html` writes one self-contained page (no scripts, fonts or images from elsewhere, light and dark
+themes, prints well): the summary, your note, each rejected change with its diff, your comments, and the agent's reply
+under each item. Attach it to a pull request or send it to a teammate. On a terminal it goes to
+`.revu/review-<id>.html`; `-o FILE` picks the file, and piping prints it.
+
+`revu export --format json` prints the same review for scripts and dashboards: id, status, dates, base, counts, note,
+numbered items with the agent's replies, line comments (path, side, line), files and whether each changed since, and
+the feedback markdown. The document carries `schema_version` (now 1), which changes only when a field is removed or
+changes meaning; new fields can appear any time, so ignore the ones you don't know. Its JSON Schema is
+[`docs/review.schema.json`](docs/review.schema.json), also printed by `revu export --schema`. Both formats take
+`--id <id>` for any review in `revu history`.
 
 ## Configuration
 
