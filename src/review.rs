@@ -99,6 +99,12 @@ impl Review {
         self.decisions.iter().flatten().filter(|d| **d == Decision::Improve).count()
     }
 
+    /// The decision of hunk (f, h) as a whole: a hunk decided line by line
+    /// reads as pending, rejected or accepted, as in `counts`.
+    pub fn hunk_status(&self, f: usize, h: usize) -> Decision {
+        self.summary(f, h, self.decisions[f][h])
+    }
+
     fn summary(&self, f: usize, h: usize, d: Decision) -> Decision {
         if d != Decision::Mixed {
             return d;
