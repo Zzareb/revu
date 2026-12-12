@@ -271,8 +271,40 @@ fn decide_comment_undo_and_write_the_review() {
     // The draft is on disk, shared with the TUI.
     assert!(root.join(".revu/draft.json").exists() || root.join(".revu").read_dir().unwrap().count() > 0);
 
+    // The preview: a page for people made from the decisions so far, writing nothing.
+    assert_eq!(
+        send(
+            s.port,
+            "POST",
+            "/api/v1/preview",
+            &[("Origin", &origin(s.port)), ("Content-Type", "application/json")],
+            "{}"
+        )
+        .0,
+        401
+    );
+    let (st, link) = api(&s, &t, "POST", "preview", "{}");
+    assert_eq!(st, 200, "{link}");
+    let (st, head, page) = send(s.port, "GET", link["url"].as_str().unwrap(), &[], "");
+    assert_eq!(st, 200, "{page}");
+    assert!(head.contains("style-src 'unsafe-inline'") && !head.contains("script-src"), "{head}");
+    for want in [
+        "✓ 1 accepted",
+        "✗ 1 changes requested",
+        "○ 0 undecided",
+        "Changes requested (1)",
+        "keep two lowercase",
+        "thanks",
+    ] {
+        assert!(page.contains(want), "{want}: {page}");
+    }
+    assert!(page.contains("&lt;img src=x onerror=alert(1)&gt;.txt") && !page.contains("<img"), "{page}");
+    assert!(!page.contains("agent"), "the preview is for people: {page}");
+    assert!(!root.join(".revu/feedback.md").exists(), "the preview writes nothing");
+
     let (st, out) = api(&s, &t, "POST", "submit", "{}");
     assert_eq!(st, 200, "{out}");
+    assert_eq!(out["summary"]["dirty"], false, "nothing new to write after writing");
     let r = &out["result"];
     assert_eq!((r["staged"].as_u64(), r["reverted"].as_u64()), (Some(1), Some(1)), "{r}");
     assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "one\ntwo\n");

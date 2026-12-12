@@ -14,12 +14,14 @@
   <span id="counts"></span>
   <button type="button" id="changed" class="banner" hidden>The agent changed files: reload (L)</button>
   <span class="spacer"></span>
+  <button type="button" class="btn" id="back" title="f or Esc" hidden>Back to files</button>
   <button type="button" class="btn" id="undo" title="z" disabled>Undo</button>
   <button type="button" class="btn" id="note" title="C">Note</button>
   <button type="button" class="btn" id="reload" title="L">Reload</button>
   <button type="button" class="btn" id="history" title="i">Reviews</button>
   <button type="button" class="btn" id="helpbtn" title="? or F1">Keys</button>
-  <button type="button" class="btn primary" id="submit" title="w">Write review</button>
+  <button type="button" class="btn" id="preview" title="p: accepted, changes requested and undecided, as a page in a new tab (writes nothing)">Preview</button>
+  <button type="button" class="btn primary" id="submit" title="w" disabled>Write review</button>
 </header>
 <main>
 <nav id="files" aria-label="Changed files"></nav>
