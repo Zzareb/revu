@@ -48,5 +48,43 @@ tr.nonl td.code { color: var(--dim); font-style: italic; }
 dialog#help { background: var(--bg); color: var(--fg); border: 1px solid var(--sel); border-radius: 8px; min-width: 360px; }
 dialog#help::backdrop { background: rgba(0, 0, 0, 0.4); }
 dialog#help h2 { margin-top: 0; font-size: 15px; } dialog#help h3 { font-size: 13px; color: var(--accent); margin: 12px 0 4px; }
-dialog#help dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 0; }
+dialog#help dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 0; max-height: 70vh; overflow: auto; }
 dialog#help dt { color: var(--accent); } dialog#help dd { margin: 0; }
+#bar { align-items: center; }
+#bar .spacer { flex: 1; }
+#counts .acc, .mark.accepted, .mark.accept { color: var(--add); }
+#counts .rej, .mark.rejected, .mark.reject { color: var(--del); }
+.mark.mixed { color: var(--accent); } .mark.pending { color: var(--dim); }
+#files .mark { width: 1.2ch; }
+.btn { font: inherit; font-size: 12px; padding: 1px 8px; border-radius: 4px; cursor: pointer;
+       background: transparent; color: var(--fg); border: 1px solid var(--sel); }
+.btn:hover:not(:disabled) { border-color: var(--accent); }
+.btn:disabled { opacity: 0.4; cursor: default; }
+.btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.btn.acc { color: var(--add); } .btn.rej { color: var(--del); }
+.link { font: inherit; background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0 0 0 8px; }
+.file-title { display: flex; gap: 8px; align-items: center; margin: 4px 0 12px; }
+.file-title h2 { font-size: 14px; margin: 0; flex: 1; }
+.hunk-head { align-items: center; }
+.hunk.d-accept { border-left: 4px solid var(--add); }
+.hunk.d-reject { border-left: 4px solid var(--del); }
+.hunk.d-mixed { border-left: 4px solid var(--accent); }
+.hunk.d-reject table.diff { opacity: 0.55; }
+tr.ld-reject td.code { text-decoration: line-through; opacity: 0.6; }
+tr.ld-accept td.sign::after { content: "✓"; color: var(--add); font-size: 10px; }
+tr.selected td { box-shadow: inset 0 0 0 999px rgba(97, 175, 239, 0.18); }
+td.no { cursor: pointer; }
+.comment { margin: 0; padding: 4px 8px; border-left: 3px solid var(--accent); background: var(--line); white-space: pre-wrap; }
+.comment-row td { padding: 2px 6px 4px 60px !important; }
+dialog#editor { background: var(--bg); color: var(--fg); border: 1px solid var(--sel); border-radius: 8px; width: min(640px, 90vw); }
+dialog#editor::backdrop { background: rgba(0, 0, 0, 0.4); }
+dialog#editor h2 { margin-top: 0; font-size: 14px; }
+dialog#editor textarea { width: 100%; font: inherit; background: var(--line); color: var(--fg); border: 1px solid var(--sel);
+                         border-radius: 4px; padding: 6px; resize: vertical; }
+.actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.actions .dim { flex: 1; font-size: 11px; }
+dialog#help dt.group { color: var(--fg); font-weight: 600; margin-top: 8px; }
+#toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); padding: 6px 14px; border-radius: 6px;
+         background: var(--sel); color: var(--fg); opacity: 0; transition: opacity 0.2s; pointer-events: none; max-width: 80vw; }
+#toast.show { opacity: 1; }
+#toast.error { color: var(--del); }

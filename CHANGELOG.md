@@ -10,8 +10,11 @@
 - `revu web` (preview): a local web server for the review, on 127.0.0.1 by default, with a single-use launch link,
   a session token, Host and Origin checks and a strict Content-Security-Policy. `--host`, `--port`,
   `--allow-remote` (needed for a non-loopback address) and `--no-open`; defaults under `[web]` in the personal
-  config only. It shows the changed files and their highlighted diffs with the agent's notes; `n` `N` `J` `K`
-  `g` `G` move and `?` lists the keys.
+  config only.
+- In the browser: highlighted diffs with the agent's notes; accept, reject or reset hunks or selected lines, whole
+  files or the rest of a file or review; comments on hunks and lines; the overall note; undo; reload; Write review,
+  which applies and records the review as the TUI's `w` does. The draft is shared with the TUI.
+- The TUI and `revu web` take a lock: one interactive review per repository at a time.
 
 ### Changed
 - `revu mcp` runs its tools in its own process instead of starting `revu ... --json` for each call; the answers are
