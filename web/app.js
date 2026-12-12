@@ -1,5 +1,5 @@
-// revu web UI. Every string from the repository (paths, code, notes) is
-// inserted with textContent, never as HTML: the agent wrote it.
+// revu web UI. Every string from the repository (paths, code, notes, comments)
+// is inserted with textContent, never as HTML: the agent wrote it.
 
 const store = window.sessionStorage;
 let token = null;
@@ -24,19 +24,26 @@ async function login() {
   return t;
 }
 
-/** Call the API with the session token. */
-async function api(path, options = {}) {
-  const headers = { Authorization: `Bearer ${token}`, ...(options.headers || {}) };
-  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+class ApiError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** Call the API with the session token; `body` is sent as JSON. */
+async function api(path, method = "GET", body) {
+  const headers = { Authorization: `Bearer ${token}` };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch(`/api/v1/${path}`, {
-    ...options,
+    method,
     headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const body = await res.json();
+  const out = await res.json();
   if (res.status === 401) store.removeItem("revu-token");
-  if (!res.ok) throw new Error(body.error?.message || res.statusText);
-  return body;
+  if (!res.ok) throw new ApiError(out.error?.code, out.error?.message || res.statusText);
+  return out;
 }
 
 /** An element with attributes and children (strings become text nodes). */
@@ -45,16 +52,25 @@ function el(tag, attrs = {}, ...children) {
   for (const [k, v] of Object.entries(attrs)) {
     if (v === null || v === undefined || v === false) continue;
     if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
     else e.setAttribute(k, v === true ? "" : v);
   }
-  for (const c of children) {
-    if (c === null || c === undefined) continue;
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
     e.append(typeof c === "string" ? document.createTextNode(c) : c);
   }
   return e;
 }
 
 const $ = (id) => document.getElementById(id);
+
+function toast(text, isError = false) {
+  const t = $("toast");
+  t.textContent = text;
+  t.className = isError ? "show error" : "show";
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.className = ""), isError ? 6000 : 3000);
+}
 
 function message(text, isError = false) {
   $("view").replaceChildren(el("p", { id: "message", class: isError ? "error" : "" }, text));
@@ -78,15 +94,34 @@ function applyTheme(t) {
   }
 }
 
-const state = { files: [], file: -1, hunk: 0 };
+// What the page shows: the file list, the open file, the current hunk and a line selection.
+const state = { summary: null, file: -1, data: null, hunk: 0, sel: null, editing: false, version: "" };
+
+const MARK = { accepted: "✓", rejected: "✗", mixed: "◐", pending: "○", accept: "✓", reject: "✗", pending_: "○" };
+
+function setSummary(s) {
+  if (!s) return;
+  state.summary = s;
+  $("counts").replaceChildren(
+    el("span", { class: "acc" }, `✓ ${s.accepted}`),
+    " ",
+    el("span", { class: "rej" }, `✗ ${s.rejected}`),
+    " ",
+    el("span", { class: "dim" }, `○ ${s.pending}`),
+  );
+  $("undo").disabled = !s.undo;
+  renderFiles();
+}
 
 function renderFiles() {
+  const s = state.summary;
+  if (!s) return;
   $("files").replaceChildren(
-    ...state.files.map((f, i) =>
+    ...s.files.map((f, i) =>
       el(
         "button",
         { type: "button", title: f.path, "aria-current": i === state.file ? "true" : "false", "data-i": String(i) },
-        el("span", { class: "kind" }, f.kind === "modified" ? "" : f.kind.slice(0, 1).toUpperCase()),
+        el("span", { class: `mark ${f.status}` }, MARK[f.status]),
         el("span", { class: "path" }, f.path),
         el("span", { class: "add" }, `+${f.added}`),
         el("span", { class: "del" }, `-${f.removed}`),
@@ -95,7 +130,24 @@ function renderFiles() {
   );
 }
 
-function lineRow(l) {
+const hunkAt = (i) => state.data?.hunks[i];
+
+function lineDecision(h, li) {
+  return h.line_decisions ? h.line_decisions[li] : h.decision;
+}
+
+function commentBox(h, c) {
+  const range = c.line == null ? "hunk" : c.start != null ? `lines ${c.start + 1}-${c.line + 1}` : null;
+  return el(
+    "div",
+    { class: "comment", "data-line": c.line == null ? "" : String(c.line) },
+    range && el("span", { class: "dim" }, `${range}: `),
+    el("span", { class: "text" }, c.text),
+    el("button", { type: "button", class: "link", title: "Edit", onclick: () => editComment(h, c.line, c.start, c.text) }, "edit"),
+  );
+}
+
+function lineRow(h, hi, l, li) {
   const code = el("td", { class: "code" });
   for (const [color, text, changed] of l.spans) {
     const s = el("span", { class: changed ? "changed" : null }, text);
@@ -103,65 +155,306 @@ function lineRow(l) {
     code.append(s);
   }
   const cls = { "+": "add", "-": "del", " ": "ctx", "\\": "nonl" }[l.kind];
+  const d = l.kind === "+" || l.kind === "-" ? lineDecision(h, li) : null;
+  const sel = state.sel && state.sel.hunk === hi && li >= Math.min(state.sel.a, state.sel.b) && li <= Math.max(state.sel.a, state.sel.b);
   return el(
     "tr",
-    { class: cls },
-    el("td", { class: "no" }, l.old == null ? "" : String(l.old)),
-    el("td", { class: "no" }, l.new == null ? "" : String(l.new)),
+    { class: `${cls}${sel ? " selected" : ""}${h.line_decisions && d ? ` ld-${d}` : ""}`, "data-li": String(li) },
+    el("td", { class: "no", title: "Click to select lines (shift-click extends)" }, l.old == null ? "" : String(l.old)),
+    el("td", { class: "no", title: "Click to select lines (shift-click extends)" }, l.new == null ? "" : String(l.new)),
     el("td", { class: "sign" }, l.kind === "\\" ? "" : l.kind),
     code,
   );
 }
 
 function hunkBlock(h, i) {
+  const btn = (label, title, fn, cls = "") => el("button", { type: "button", class: `btn ${cls}`, title, onclick: fn }, label);
   const head = el(
     "div",
     { class: "hunk-head" },
+    el("span", { class: `mark ${h.decision}` }, h.decision === "mixed" ? "◐" : MARK[h.decision] || "○"),
     el("span", { class: "id" }, h.id),
     el("span", { class: "header" }, h.header),
     el("span", { class: "counts" }, el("span", { class: "add" }, `+${h.added}`), " ", el("span", { class: "del" }, `-${h.removed}`)),
+    btn("Accept", "a", () => decide(i, "accept"), "acc"),
+    btn("Reject", "r", () => decide(i, "reject"), "rej"),
+    btn("Reset", "u", () => decide(i, "pending")),
+    btn("Comment", "c", () => editComment(h, null, null, hunkComment(h)?.text || "")),
   );
   const note = h.note ? el("p", { class: "note" }, el("strong", {}, "Agent: "), h.note) : null;
-  const table = el("table", { class: "diff" }, el("tbody", {}, ...h.lines.map(lineRow)));
-  return el("section", { class: "hunk", id: `hunk-${i}`, "data-i": String(i) }, head, note, table);
+  const rows = [];
+  h.lines.forEach((l, li) => {
+    rows.push(lineRow(h, i, l, li));
+    for (const c of h.comments.filter((c) => c.line === li)) {
+      rows.push(el("tr", { class: "comment-row" }, el("td", { colspan: "4" }, commentBox(h, c))));
+    }
+  });
+  const hc = hunkComment(h);
+  return el(
+    "section",
+    { class: `hunk d-${h.decision}${i === state.hunk ? " current" : ""}`, id: `hunk-${i}`, "data-i": String(i) },
+    head,
+    note,
+    hc && commentBox(h, hc),
+    el("table", { class: "diff" }, el("tbody", {}, rows)),
+  );
+}
+
+const hunkComment = (h) => h.comments.find((c) => c.line == null);
+
+function renderFile(scroll = false) {
+  const f = state.data;
+  if (!f) return;
+  const top = $("view").scrollTop;
+  const title = el(
+    "div",
+    { class: "file-title" },
+    el("h2", {}, f.path, " ", el("span", { class: "dim" }, `(${f.kind})`)),
+    el("button", { type: "button", class: "btn acc", title: "A", onclick: () => decideMany("file", "accept") }, "Accept file"),
+    el("button", { type: "button", class: "btn rej", title: "R", onclick: () => decideMany("file", "reject") }, "Reject file"),
+    el("button", { type: "button", class: "btn", title: "ctrl-a: pending hunks without a comment", onclick: () => decideMany("rest", "accept") }, "Accept rest"),
+  );
+  $("view").replaceChildren(title, ...f.hunks.map(hunkBlock));
+  if (scroll) focusHunk(state.hunk, false);
+  else $("view").scrollTop = top;
 }
 
 async function openFile(i, hunk = 0) {
-  if (i < 0 || i >= state.files.length) return;
+  const n = state.summary?.files.length || 0;
+  if (i < 0 || i >= n) return;
   state.file = i;
-  state.hunk = hunk;
+  state.sel = null;
   renderFiles();
   try {
-    const f = await api(`files/${i}/hunks`);
-    state.hunks = f.hunks;
-    const title = el("h2", { class: "file-title" }, f.path, " ", el("span", { class: "dim" }, `(${f.kind})`));
-    $("view").replaceChildren(title, ...f.hunks.map(hunkBlock));
-    focusHunk(hunk === -1 ? f.hunks.length - 1 : hunk, false);
+    state.data = await api(`files/${i}/hunks`);
+    state.hunk = hunk === -1 ? state.data.hunks.length - 1 : hunk;
+    renderFile(true);
   } catch (e) {
     message(e.message, true);
   }
 }
 
 function focusHunk(i, smooth = true) {
-  const n = state.hunks?.length || 0;
+  const n = state.data?.hunks.length || 0;
   if (!n) return;
+  if (state.hunk !== i) state.sel = null;
   state.hunk = Math.max(0, Math.min(n - 1, i));
   document.querySelectorAll(".hunk").forEach((h) => h.classList.toggle("current", Number(h.dataset.i) === state.hunk));
   $(`hunk-${state.hunk}`)?.scrollIntoView({ block: "start", behavior: smooth ? "smooth" : "auto" });
 }
 
 function nextHunk(step) {
-  const n = state.hunks?.length || 0;
+  const n = state.data?.hunks.length || 0;
   const i = state.hunk + step;
   if (i >= 0 && i < n) return focusHunk(i);
-  // Past the edge of the file: on to the next or previous file.
   const f = state.file + step;
-  if (f >= 0 && f < state.files.length) openFile(f, step > 0 ? 0 : -1);
+  if (f >= 0 && f < (state.summary?.files.length || 0)) openFile(f, step > 0 ? 0 : -1);
+}
+
+/** The next pending hunk after the current one, in this file or the next ones. */
+async function nextPending() {
+  const hs = state.data.hunks;
+  for (let i = state.hunk + 1; i < hs.length; i++) if (hs[i].decision === "pending") return focusHunk(i);
+  const files = state.summary.files;
+  for (let k = 1; k <= files.length; k++) {
+    const f = (state.file + k) % files.length;
+    if (files[f].pending > 0) {
+      if (f === state.file) {
+        const i = hs.findIndex((h) => h.decision === "pending");
+        if (i >= 0) return focusHunk(i);
+      } else {
+        await openFile(f);
+        const i = state.data.hunks.findIndex((h) => h.decision === "pending");
+        return focusHunk(Math.max(0, i), false);
+      }
+    }
+  }
+}
+
+/** Apply a change from the server: the file and the counts. */
+function update(out, scroll = false) {
+  if (out.summary) setSummary(out.summary);
+  if (out.file && out.file.index === state.file) {
+    state.data = out.file;
+    renderFile(scroll);
+  }
+}
+
+async function guarded(fn) {
+  try {
+    await fn();
+  } catch (e) {
+    if (e.code === "stale") toast(`${e.message} (press L)`, true);
+    else toast(e.message, true);
+  }
+}
+
+function decide(i, decision) {
+  return guarded(async () => {
+    const h = hunkAt(i);
+    const body = { decision };
+    if (state.sel && state.sel.hunk === i) body.lines = [Math.min(state.sel.a, state.sel.b), Math.max(state.sel.a, state.sel.b)];
+    const out = await api(`hunks/${h.id}/decision`, "PUT", body);
+    state.sel = null;
+    state.hunk = i;
+    update(out);
+    if (decision !== "pending" && !body.lines) await nextPending();
+  });
+}
+
+function decideMany(scope, decision) {
+  return guarded(async () => {
+    const out = await api("decisions", "POST", { scope, decision, file: state.file });
+    update(out);
+    if (!out.file) await openFile(state.file, state.hunk);
+    toast(scope === "rest_of_review" ? "Decided the pending hunks without a comment in every file." : "Done.");
+  });
+}
+
+/** Open the comment editor on a hunk (line null), a line or lines start..line. */
+function editComment(h, line, start, text) {
+  const i = state.data.hunks.indexOf(h);
+  const d = $("editor");
+  const where = line == null ? `hunk ${h.id}` : start != null ? `lines ${start + 1}-${line + 1} of ${h.id}` : `line ${line + 1} of ${h.id}`;
+  const area = el("textarea", { rows: "5", "aria-label": "Comment" });
+  area.value = text || "";
+  const save = async (thenReject) => {
+    d.close();
+    await guarded(async () => {
+      const out = await api(`hunks/${h.id}/comment`, "PUT", { text: area.value, line, start });
+      state.sel = null;
+      update(out);
+      if (thenReject) await decide(i, "reject");
+    });
+  };
+  area.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      save(e.altKey);
+    }
+  });
+  d.replaceChildren(
+    el("h2", {}, `Comment on ${where}`),
+    area,
+    el(
+      "p",
+      { class: "actions" },
+      el("span", { class: "dim" }, "Enter saves · Shift-Enter new line · Alt-Enter saves and rejects · empty removes"),
+      el("button", { type: "button", class: "btn", onclick: () => d.close() }, "Cancel"),
+      el("button", { type: "button", class: "btn rej", onclick: () => save(true) }, "Save and reject"),
+      el("button", { type: "button", class: "btn primary", onclick: () => save(false) }, "Save"),
+    ),
+  );
+  d.showModal();
+  area.focus();
+}
+
+function editNote() {
+  const d = $("editor");
+  const area = el("textarea", { rows: "8", "aria-label": "Note for the agent" });
+  area.value = state.summary?.note || "";
+  const save = async () => {
+    d.close();
+    await guarded(async () => update(await api("note", "PUT", { text: area.value })));
+  };
+  d.replaceChildren(
+    el("h2", {}, "Overall note for the agent"),
+    area,
+    el(
+      "p",
+      { class: "actions" },
+      el("button", { type: "button", class: "btn", onclick: () => d.close() }, "Cancel"),
+      el("button", { type: "button", class: "btn primary", onclick: save }, "Save"),
+    ),
+  );
+  d.showModal();
+  area.focus();
+}
+
+function undo() {
+  return guarded(async () => {
+    const out = await api("undo", "POST", {});
+    setSummary(out.summary);
+    if (!out.undone) toast("Nothing to undo.");
+    await openFile(state.file, state.hunk);
+  });
+}
+
+function reload() {
+  return guarded(async () => {
+    const out = await api("reload", "POST", {});
+    setSummary(out.summary);
+    toast(out.dropped ? `Reloaded: ${out.dropped} decision(s) no longer match the code.` : "Reloaded from disk.");
+    await openFile(Math.min(Math.max(state.file, 0), out.summary.files.length - 1), 0);
+  });
+}
+
+function confirmSubmit() {
+  const s = state.summary;
+  const d = $("editor");
+  const go = async () => {
+    d.close();
+    await guarded(async () => {
+      const out = await api("submit", "POST", {});
+      showResult(out.result);
+      setSummary(out.summary);
+    });
+  };
+  d.replaceChildren(
+    el("h2", {}, "Write the review"),
+    el(
+      "p",
+      {},
+      `Accepted hunks are staged, rejected ones are reverted (backed up first, revu undo puts them back), and the review is written for the agent: `,
+      el("strong", {}, `✓ ${s.accepted}  ✗ ${s.rejected}  ○ ${s.pending}`),
+      ".",
+    ),
+    el(
+      "p",
+      { class: "actions" },
+      el("button", { type: "button", class: "btn", onclick: () => d.close() }, "Cancel"),
+      el("button", { type: "button", class: "btn primary", onclick: go }, "Write review"),
+    ),
+  );
+  d.showModal();
+}
+
+function showResult(r) {
+  const lines = [];
+  if (r.base) lines.push(`Reverted ${r.reverted} hunk(s); the reverts are staged as a new change, commit them.`);
+  else lines.push(`Staged ${r.staged} hunk(s), reverted ${r.reverted}.`);
+  if (r.backup) lines.push(`Original diff saved: ${r.backup}`);
+  if (r.undo) lines.push("Changed your mind? revu undo");
+  lines.push(`Feedback: ${r.feedback} (review ${r.review})`);
+  for (const p of r.unstaged) lines.push(`Warning: ${p} has unstaged changes that were kept.`);
+  for (const e of r.errors) lines.push(`Error: ${e}`);
+  if (r.failed.length) lines.push("The decisions on those files are kept as a draft.");
+  lines.push("Next: in Claude Code run /revu:feedback; with any other agent, ask it to run `revu feedback`.");
+  $("view").replaceChildren(
+    el("h2", {}, "Review written"),
+    ...lines.map((l) => el("p", { class: l.startsWith("Error") ? "error" : "" }, l)),
+  );
+  state.data = null;
+  state.file = -1;
 }
 
 const KEYS = [
-  ["Move", [["n N", "next / previous hunk"], ["J K", "next / previous file"], ["g G", "first / last hunk"]]],
-  ["Help", [["? F1", "this help"], ["Esc", "close it"]]],
+  ["Move", [["n N", "next / previous hunk"], ["J K", "next / previous file"], ["g G", "first / last hunk"], [">", "next pending hunk"]]],
+  [
+    "Decide",
+    [
+      ["a r", "accept / reject the hunk (or the selected lines)"],
+      ["u", "reset to pending"],
+      ["A R", "accept / reject the whole file"],
+      ["ctrl-a ctrl-r", "accept / reject the rest of the file"],
+      ["z", "undo"],
+      ["click a line number", "select lines; shift-click extends"],
+      ["Esc", "clear the selection"],
+    ],
+  ],
+  ["Comment", [["c", "comment on the hunk or the selected lines"], ["C", "overall note for the agent"]]],
+  ["Review", [["w", "write the review (apply and hand it to the agent)"], ["L", "reload from disk, keeping decisions"]]],
+  ["Help", [["? F1", "this help"]]],
 ];
 
 function toggleHelp(show) {
@@ -169,49 +462,102 @@ function toggleHelp(show) {
   if (!show) return d.close();
   d.replaceChildren(
     el("h2", {}, "Keys"),
-    ...KEYS.map(([title, keys]) =>
-      el("section", {}, el("h3", {}, title), el("dl", {}, ...keys.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]))),
+    el(
+      "dl",
+      {},
+      KEYS.flatMap(([title, keys]) => [el("dt", { class: "group" }, title), el("dd", {}), ...keys.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)])]),
     ),
-    el("p", { class: "dim" }, `revu ${state.version || ""} · MIT license`),
+    el("p", { class: "dim" }, `revu ${state.version} · MIT license`),
   );
   d.showModal();
 }
 
+function commentKey() {
+  const h = hunkAt(state.hunk);
+  if (!h) return;
+  if (state.sel && state.sel.hunk === state.hunk) {
+    const [a, b] = [Math.min(state.sel.a, state.sel.b), Math.max(state.sel.a, state.sel.b)];
+    const existing = h.comments.find((c) => c.line === b);
+    return editComment(h, b, a < b ? a : null, existing?.text || "");
+  }
+  editComment(h, null, null, hunkComment(h)?.text || "");
+}
+
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (document.querySelector("dialog[open]")) return;
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+  if (e.metaKey || e.altKey) return;
   const k = e.key;
-  if (k === "?" || k === "F1") toggleHelp(!$("help").open);
+  if (e.ctrlKey) {
+    if (k === "a" && state.data) decideMany("rest", "accept");
+    else if (k === "r" && state.data) decideMany("rest", "reject");
+    else return;
+    e.preventDefault();
+    return;
+  }
+  if (k === "?" || k === "F1") toggleHelp(true);
   else if (k === "n") nextHunk(1);
   else if (k === "N") nextHunk(-1);
   else if (k === "J") openFile(state.file + 1);
   else if (k === "K") openFile(state.file - 1);
   else if (k === "g") focusHunk(0);
   else if (k === "G") focusHunk(Infinity);
-  else return;
+  else if (k === ">") nextPending();
+  else if (k === "a" && state.data) decide(state.hunk, "accept");
+  else if (k === "r" && state.data) decide(state.hunk, "reject");
+  else if (k === "u" && state.data) decide(state.hunk, "pending");
+  else if (k === "A" && state.data) decideMany("file", "accept");
+  else if (k === "R" && state.data) decideMany("file", "reject");
+  else if (k === "c" && state.data) commentKey();
+  else if (k === "C") editNote();
+  else if (k === "z") undo();
+  else if (k === "L") reload();
+  else if (k === "w") confirmSubmit();
+  else if (k === "Escape" && state.sel) {
+    state.sel = null;
+    renderFile();
+  } else return;
   e.preventDefault();
 });
 
 document.addEventListener("click", (e) => {
   const b = e.target.closest("#files button");
-  if (b) openFile(Number(b.dataset.i));
-  const h = e.target.closest(".hunk");
-  if (h) focusHunk(Number(h.dataset.i), false);
+  if (b) return openFile(Number(b.dataset.i));
+  const no = e.target.closest("td.no");
+  const hunk = e.target.closest(".hunk");
+  if (no && hunk) {
+    const hi = Number(hunk.dataset.i);
+    const li = Number(no.parentElement.dataset.li);
+    if (e.shiftKey && state.sel && state.sel.hunk === hi) state.sel.b = li;
+    else state.sel = { hunk: hi, a: li, b: li };
+    state.hunk = hi;
+    return renderFile();
+  }
+  if (hunk && !e.target.closest("button")) focusHunk(Number(hunk.dataset.i), false);
 });
 
 async function start() {
+  $("undo").addEventListener("click", undo);
+  $("note").addEventListener("click", editNote);
+  $("reload").addEventListener("click", reload);
+  $("submit").addEventListener("click", confirmSubmit);
+  $("helpbtn").addEventListener("click", () => toggleHelp(true));
   try {
     token = await login();
-    const [review, files] = await Promise.all([api("review"), api("files")]);
+    const review = await api("review");
     applyTheme(review.theme);
     state.version = review.version;
     $("repo").textContent = review.repo || "";
-    const c = review.changes;
-    const base = c.base ? ` on ${c.base}` : "";
-    $("summary").textContent = `${c.files} file(s), ${c.hunks} hunk(s)${base} · ? for keys`;
-    state.files = files.files;
-    renderFiles();
-    if (state.files.length) openFile(0);
+    const base = review.changes.base ? `on ${review.changes.base}` : "";
+    $("summary").textContent = base;
+    setSummary(review.session);
+    const r = review.restored;
+    if (r && (r.decisions || r.comments)) {
+      const dropped = r.dropped ? `, ${r.dropped} no longer match the code` : "";
+      toast(`Resumed your draft: ${r.decisions} decision(s), ${r.comments} comment(s)${dropped}.`);
+    } else if (review.pre_accepted) toast(`${review.pre_accepted} file(s) accepted in advance by .revu.toml.`);
+    else if (review.notice) toast(review.notice);
+    if (review.session.files.length) openFile(0);
     else message("No changes to review.");
   } catch (e) {
     message(e.message, true);

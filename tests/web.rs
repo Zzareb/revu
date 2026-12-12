@@ -208,3 +208,105 @@ fn only_loopback_without_allow_remote() {
     let s = start(tmp.path(), &[]);
     assert!(s.port > 0);
 }
+
+fn api(s: &Server, token: &str, method: &str, path: &str, body: &str) -> (u16, Value) {
+    let o = origin(s.port);
+    let auth = format!("Bearer {token}");
+    let mut h = vec![("Authorization", auth.as_str()), ("Origin", o.as_str())];
+    if method != "GET" {
+        h.push(("Content-Type", "application/json"));
+    }
+    let (st, _, b) = send(s.port, method, &format!("/api/v1/{path}"), &h, body);
+    (st, serde_json::from_str(&b).unwrap_or(Value::Null))
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn decide_comment_undo_and_write_the_review() {
+    let tmp = repo();
+    let root = tmp.path();
+    let s = start(root, &[]);
+    let t = login(&s);
+
+    let (st, files) = api(&s, &t, "GET", "files", "");
+    assert_eq!(st, 200);
+    let a = files["files"].as_array().unwrap().iter().position(|f| f["path"] == "a.txt").unwrap();
+    let (_, f) = api(&s, &t, "GET", &format!("files/{a}/hunks"), "");
+    let id = f["hunks"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(f["hunks"][0]["decision"], "pending");
+
+    // Bad input is refused without changing anything.
+    assert_eq!(api(&s, &t, "PUT", &format!("hunks/{id}/decision"), r#"{"decision":"maybe"}"#).0, 400);
+    assert_eq!(api(&s, &t, "PUT", "hunks/zzzz/decision", r#"{"decision":"accept"}"#).0, 404);
+    assert_eq!(api(&s, &t, "PUT", &format!("hunks/{id}/decision"), r#"{"decision":"accept","lines":[0,99]}"#).0, 400);
+
+    // Accept, then undo, then reject with a comment.
+    let (st, out) = api(&s, &t, "PUT", &format!("hunks/{id}/decision"), r#"{"decision":"accept"}"#);
+    assert_eq!(st, 200, "{out}");
+    assert_eq!(out["file"]["hunks"][0]["decision"], "accept");
+    assert_eq!(out["summary"]["accepted"], 1);
+    let (_, out) = api(&s, &t, "POST", "undo", "{}");
+    assert_eq!(out["undone"], true);
+    assert_eq!(out["summary"]["accepted"], 0);
+    let (st, out) = api(&s, &t, "PUT", &format!("hunks/{id}/comment"), r#"{"text":"keep two lowercase","line":1}"#);
+    assert_eq!(st, 200, "{out}");
+    assert_eq!(out["file"]["hunks"][0]["comments"][0]["text"], "keep two lowercase");
+    api(&s, &t, "PUT", &format!("hunks/{id}/decision"), r#"{"decision":"reject"}"#);
+    // The rest of the review: the other file is accepted, the commented hunk keeps its decision.
+    let (_, out) = api(&s, &t, "POST", "decisions", r#"{"scope":"rest_of_review","decision":"accept"}"#);
+    assert_eq!((out["summary"]["accepted"].as_u64(), out["summary"]["rejected"].as_u64()), (Some(1), Some(1)));
+    let (_, out) = api(&s, &t, "PUT", "note", r#"{"text":"thanks"}"#);
+    assert_eq!(out["summary"]["note"], "thanks");
+
+    // The draft is on disk, shared with the TUI.
+    assert!(root.join(".revu/draft.json").exists() || root.join(".revu").read_dir().unwrap().count() > 0);
+
+    let (st, out) = api(&s, &t, "POST", "submit", "{}");
+    assert_eq!(st, 200, "{out}");
+    let r = &out["result"];
+    assert_eq!((r["staged"].as_u64(), r["reverted"].as_u64()), (Some(1), Some(1)), "{r}");
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "one\ntwo\n");
+    assert!(git_out(root, &["diff", "--cached", "--name-only"]).contains("onerror"));
+    let feedback = fs::read_to_string(root.join(".revu/feedback.md")).unwrap();
+    assert!(feedback.contains("keep two lowercase") && feedback.contains("thanks"), "{feedback}");
+}
+
+#[test]
+fn a_file_changed_on_disk_is_refused_until_reload() {
+    let tmp = repo();
+    let root = tmp.path();
+    let s = start(root, &[]);
+    let t = login(&s);
+    let (_, files) = api(&s, &t, "GET", "files", "");
+    let a = files["files"].as_array().unwrap().iter().position(|f| f["path"] == "a.txt").unwrap();
+    let (_, f) = api(&s, &t, "GET", &format!("files/{a}/hunks"), "");
+    let id = f["hunks"][0]["id"].as_str().unwrap().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(root.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    let (st, out) = api(&s, &t, "PUT", &format!("hunks/{id}/decision"), r#"{"decision":"reject"}"#);
+    assert_eq!(st, 409, "{out}");
+    assert_eq!(out["error"]["code"], "stale");
+    let (st, _) = api(&s, &t, "POST", "reload", "{}");
+    assert_eq!(st, 200);
+    let (_, f) = api(&s, &t, "GET", &format!("files/{a}/hunks"), "");
+    let id = f["hunks"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(api(&s, &t, "PUT", &format!("hunks/{id}/decision"), r#"{"decision":"reject"}"#).0, 200);
+}
+
+#[test]
+fn one_interactive_review_at_a_time() {
+    let tmp = repo();
+    let _s = start(tmp.path(), &[]);
+    let out = Command::new(env!("CARGO_BIN_EXE_revu"))
+        .current_dir(tmp.path())
+        .args(["web", "--no-open"])
+        .env("XDG_CONFIG_HOME", tmp.path().join(".no-config"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("another review is open"), "{out:?}");
+}

@@ -9,11 +9,22 @@
 <script type="module" src="/app.js"></script>
 </head>
 <body>
-<header id="bar"><strong>revu</strong> <span id="repo"></span> <span id="summary"></span></header>
+<header id="bar">
+  <strong>revu</strong> <span id="repo"></span> <span id="summary" class="dim"></span>
+  <span id="counts"></span>
+  <span class="spacer"></span>
+  <button type="button" class="btn" id="undo" title="z" disabled>Undo</button>
+  <button type="button" class="btn" id="note" title="C">Note</button>
+  <button type="button" class="btn" id="reload" title="L">Reload</button>
+  <button type="button" class="btn" id="helpbtn" title="? or F1">Keys</button>
+  <button type="button" class="btn primary" id="submit" title="w">Write review</button>
+</header>
 <main>
 <nav id="files" aria-label="Changed files"></nav>
 <section id="view"><p id="message">Connecting…</p></section>
 </main>
 <dialog id="help" aria-label="Keys"></dialog>
+<dialog id="editor"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>
