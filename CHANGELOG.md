@@ -7,6 +7,10 @@
   and dark) to share or attach to a pull request.
 - `revu export --format json`: the review as a JSON document with a `schema_version`, described by
   `docs/review.schema.json` (`revu export --schema`). Both take `--id` for an earlier review and `-o FILE`.
+- `revu web` (preview): a local web server for the review, on 127.0.0.1 by default, with a single-use launch link,
+  a session token, Host and Origin checks and a strict Content-Security-Policy. `--host`, `--port`,
+  `--allow-remote` (needed for a non-loopback address) and `--no-open`; defaults under `[web]` in the personal
+  config only. This first version lists the changed files.
 
 ### Changed
 - `revu mcp` runs its tools in its own process instead of starting `revu ... --json` for each call; the answers are

@@ -107,6 +107,7 @@ EXAMPLES
   revu status                    pending changes and review state
   revu check                     pre-commit hook: fail on staged changes not accepted
   revu mcp                       serve the agent commands as MCP tools
+  revu web                       review in the browser (local server, 127.0.0.1)
   revu history                   every review, and which files changed since
   revu feedback --id 1797002733  read an earlier review
 
@@ -284,6 +285,28 @@ enum Cmd {
     /// directory the server starts in.
     #[command(after_long_help = "Claude Code:\n  claude mcp add revu -- revu mcp")]
     Mcp,
+    /// Review in the browser: a local web server for this repository
+    ///
+    /// Listens on 127.0.0.1 and opens the browser with a link that works once.
+    /// Every request needs the session token that link hands to the page.
+    /// --base works as for the reviewer.
+    #[command(after_long_help = "Defaults can be set under [web] in ~/.config/revu/config.toml \
+(host, port, allow_remote), never in .revu.toml.\n\nExamples:\n  revu web\n  revu web --base main --port 7420\n  \
+revu web --no-open            print the link only (SSH, containers)")]
+    Web {
+        /// Address to listen on (default 127.0.0.1). Not a loopback address: needs --allow-remote
+        #[arg(long)]
+        host: Option<String>,
+        /// Port to listen on (default: a free one)
+        #[arg(long)]
+        port: Option<u16>,
+        /// Allow a --host reachable from other machines. Traffic is not encrypted
+        #[arg(long)]
+        allow_remote: bool,
+        /// Print the link instead of opening the browser
+        #[arg(long)]
+        no_open: bool,
+    },
     /// Exit 1 if staged changes were not accepted in revu (for a pre-commit hook)
     ///
     /// Each file revu stages on an accept is remembered as it was staged. A staged
@@ -468,6 +491,7 @@ impl Cmd {
             Cmd::Check { .. } => "check",
             Cmd::Pr { .. } => "pr",
             Cmd::Mcp => "mcp",
+            Cmd::Web { .. } => "web",
             Cmd::Undo { .. } => "undo",
             Cmd::Commit { .. } => "commit",
             Cmd::Export { .. } => "export",
@@ -669,8 +693,38 @@ fn run() -> Result<i32> {
         Some(Cmd::Annotate { id, text, json }) => cli::annotate(&root, &load()?, id, &text.join(" "), *json),
         Some(Cmd::Reply { item, text, id, json }) => cli::reply(&root, *item, &text.join(" "), id.as_deref(), *json),
         Some(Cmd::Status { json }) => cli::status(&root, &load()?, *json, base.as_ref(), &conflicts),
+        Some(Cmd::Web { host, port, allow_remote, no_open }) => web(ctx, host, *port, *allow_remote, *no_open),
         Some(Cmd::Guide | Cmd::Mcp) => unreachable!(),
     }
+}
+
+#[cfg(feature = "web")]
+fn web(
+    ctx: revu::ops::Ctx,
+    host: &Option<String>,
+    port: Option<u16>,
+    allow_remote: bool,
+    no_open: bool,
+) -> Result<i32> {
+    let w = ctx.config.web.clone();
+    let opts = revu::web::Options {
+        host: host.clone().or(w.host),
+        port: port.or(w.port),
+        allow_remote: allow_remote || w.allow_remote,
+        open: !no_open,
+    };
+    revu::web::serve(ctx, opts)
+}
+
+#[cfg(not(feature = "web"))]
+fn web(
+    _ctx: revu::ops::Ctx,
+    _host: &Option<String>,
+    _port: Option<u16>,
+    _allow_remote: bool,
+    _no_open: bool,
+) -> Result<i32> {
+    bail!("this revu was built without the web UI (cargo feature `web`)")
 }
 
 fn tui(

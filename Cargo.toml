@@ -20,6 +20,15 @@ toml = { version = "1.2", default-features = false, features = ["parse", "serde"
 two-face = "0.5"
 unicode-width = "0.2"
 
+# `revu web` (the local web UI). `cargo install --no-default-features` builds revu without it.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
+getrandom = { version = "0.4", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"], optional = true }
+
+[features]
+default = ["web"]
+web = ["dep:axum", "dep:getrandom", "dep:tokio"]
+
 [dev-dependencies]
 tempfile = "3"
 
