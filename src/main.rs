@@ -165,7 +165,8 @@ struct TuiArgs {
     /// Review staged changes instead of the working tree (review-only)
     #[arg(long)]
     staged: bool,
-    /// Color theme, OneHalfDark by default: a name from --list-themes or a .tmTheme file (press t to cycle)
+    /// Color theme, OneHalfDark by default: a name from --list-themes or a .tmTheme file (press t to cycle).
+    /// 256 colors unless COLORTERM=truecolor; REVU_COLORS=256|truecolor forces either
     #[arg(long, value_name = "NAME|FILE")]
     theme: Option<String>,
     /// List available themes and exit
@@ -827,6 +828,13 @@ fn tui(
 
     app.snippets = config.snippets.clone();
     let mut terminal = ratatui::init();
+    // ratatui's panic hook leaves raw mode; also stop mouse reports and bracketed paste,
+    // or the shell fills with escape codes after a crash.
+    let ratatui_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
+        ratatui_hook(info);
+    }));
     // Pasted text arrives as one event, so a pasted line break can't submit a comment.
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     if config.mouse {

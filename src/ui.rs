@@ -137,6 +137,53 @@ fn pad(spans: &mut Vec<Span<'static>>, used: usize, width: usize, bg: Color) {
 }
 
 pub fn render(f: &mut Frame, app: &mut App) {
+    render_app(f, app);
+    if !truecolor() {
+        to_256(f.buffer_mut());
+    }
+}
+
+/// Whether the terminal shows 24-bit colour. `REVU_COLORS=256|truecolor` overrides the guess,
+/// which trusts `COLORTERM` (Terminal.app on macOS doesn't set it and garbles RGB colours).
+pub fn truecolor() -> bool {
+    static TC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TC.get_or_init(|| {
+        let var = |k| std::env::var(k).unwrap_or_default().to_ascii_lowercase();
+        match var("REVU_COLORS").as_str() {
+            "256" => false,
+            "truecolor" | "24bit" => true,
+            _ => matches!(var("COLORTERM").as_str(), "truecolor" | "24bit"),
+        }
+    })
+}
+
+/// Swaps every RGB colour in the frame for its nearest xterm-256 colour.
+pub fn to_256(buf: &mut ratatui::buffer::Buffer) {
+    for cell in buf.content.iter_mut() {
+        cell.fg = indexed(cell.fg);
+        cell.bg = indexed(cell.bg);
+    }
+}
+
+/// Nearest xterm-256 colour (6x6x6 cube or grey ramp) to an RGB colour; other colours unchanged.
+pub fn indexed(c: Color) -> Color {
+    let Color::Rgb(r, g, b) = c else { return c };
+    const LEVELS: [i32; 6] = [0, 95, 135, 175, 215, 255];
+    let near = |v: u8| (0..6).min_by_key(|&i| (LEVELS[i] - v as i32).abs()).unwrap_or(0);
+    let (ri, gi, bi) = (near(r), near(g), near(b));
+    let dist = |(x, y, z): (i32, i32, i32)| (x - r as i32).pow(2) + (y - g as i32).pow(2) + (z - b as i32).pow(2);
+    let cube = dist((LEVELS[ri], LEVELS[gi], LEVELS[bi]));
+    let avg = (r as i32 + g as i32 + b as i32) / 3;
+    let gi_ = ((avg - 8 + 5) / 10).clamp(0, 23);
+    let grey = 8 + 10 * gi_;
+    if dist((grey, grey, grey)) < cube {
+        Color::Indexed(232 + gi_ as u8)
+    } else {
+        Color::Indexed(16 + 36 * ri as u8 + 6 * gi as u8 + bi as u8)
+    }
+}
+
+fn render_app(f: &mut Frame, app: &mut App) {
     let pal = palette(app);
     let area = f.area();
     app.hits = Default::default();
