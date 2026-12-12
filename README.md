@@ -354,7 +354,8 @@ open the review in a new tab in the same formats as `revu export --format json|h
 links carry their own random code, never the session token, are read-only and expire after 10 minutes.
 
 With the mouse, hover any line of the diff: small buttons on its right accept (✓), reject (✗), reset (○) or comment
-(💬) that line, or all the selected lines when it is one of them. Drag over line numbers to select lines (click selects
+(💬) that line, or all the selected lines when it is one of them. ↻ asks what to improve, puts that comment on the
+line(s) and marks the whole hunk to improve (improve always covers a hunk: the agent revises it). Drag over line numbers to select lines (click selects
 one, shift-click extends). `b` turns the line buttons off or on (remembered by the browser).
 
 **Preview** (`p`) opens, in a new tab, what you decided so far as a page for people, without writing anything:

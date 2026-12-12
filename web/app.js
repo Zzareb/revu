@@ -320,6 +320,10 @@ function showLinebar(hi, li, td) {
           btn("✓", `Accept ${what} (a)`, "acc", () => decide(hi, "accept")),
           btn("✗", `Reject ${what}: discard (r)`, "rej", () => decide(hi, "reject")),
           btn("○", `Reset ${what} to pending (u)`, "", () => decide(hi, "pending")),
+          // Improve is for the whole hunk: the comment goes on these lines, the decision on the hunk.
+          btn("↻", `Improve: comment on ${what} and send the hunk back to the agent to improve (m)`, "imp", () =>
+            editComment(h, b, a < b ? a : null, existing?.text || "", "improve"),
+          ),
         ]
       : []),
     btn("💬", `${existing ? "Edit the comment on" : "Comment on"} ${what} (c)`, "", () => editComment(h, b, a < b ? a : null, existing?.text || "")),
@@ -803,7 +807,7 @@ const KEYS = [
     ],
   ],
   ["Comment", [["c", "comment on the hunk or the selected lines"], ["C", "overall note for the agent"]]],
-  ["Mouse", [["hover a line", "✓ ✗ ○ 💬: accept, reject, reset, comment that line or the selected lines"], ["drag line numbers", "select lines"], ["b", "line buttons on / off"]]],
+  ["Mouse", [["hover a line", "✓ ✗ ○ ↻ 💬: accept, reject, reset, improve (comment + hunk back to the agent), comment"], ["drag line numbers", "select lines"], ["b", "line buttons on / off"]]],
   ["View", [["f Esc", "back to the files"], ["p", "preview: accepted, changes requested, undecided (new tab, writes nothing)"], ["s", "side by side / unified"], ["t", "next color theme"], ["i", "past reviews, replies, Copy report, Export"]]],
   ["Review", [["w", "write the review (apply and hand it to the agent; on the files, once something changed)"], ["L", "reload from disk, keeping decisions"]]],
   ["Help", [["? F1", "this help"]]],
