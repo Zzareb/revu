@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.2
 
 ### Added
 - Reject to improve: `m` rejects a hunk but leaves it in the working tree, unstaged, and asks for a note (`M`: the
