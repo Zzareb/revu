@@ -95,7 +95,7 @@ function applyTheme(t) {
 }
 
 // What the page shows: the file list, the open file, the current hunk and a line selection.
-const state = { summary: null, file: -1, data: null, hunk: 0, sel: null, editing: false, version: "" };
+const state = { summary: null, file: -1, data: null, hunk: 0, sel: null, version: "", split: false, fp: "" };
 
 const MARK = { accepted: "✓", rejected: "✗", mixed: "◐", pending: "○", accept: "✓", reject: "✗", pending_: "○" };
 
@@ -167,6 +167,27 @@ function lineRow(h, hi, l, li) {
   );
 }
 
+/** One side of a split row: the line number and the code, or empty cells. */
+function half(h, hi, li, side) {
+  if (li === undefined) return [el("td", { class: "no empty" }), el("td", { class: "code empty" })];
+  const l = h.lines[li];
+  const row = lineRow(h, hi, l, li);
+  const cells = [...row.children];
+  const no = cells[side === "old" ? 0 : 1];
+  no.dataset.li = String(li);
+  const code = cells[3];
+  const cls = { "+": "add", "-": "del", " ": "ctx", "\\": "nonl" }[l.kind];
+  no.classList.add(cls);
+  code.classList.add(cls);
+  if (row.classList.contains("selected")) code.classList.add("selected");
+  for (const c of row.classList) if (c.startsWith("ld-")) code.classList.add(c);
+  return [no, code];
+}
+
+function splitRow(h, hi, left, right) {
+  return el("tr", { class: "split" }, ...half(h, hi, left, "old"), ...half(h, hi, right, "new"));
+}
+
 function hunkBlock(h, i) {
   const btn = (label, title, fn, cls = "") => el("button", { type: "button", class: `btn ${cls}`, title, onclick: fn }, label);
   const head = el(
@@ -183,12 +204,34 @@ function hunkBlock(h, i) {
   );
   const note = h.note ? el("p", { class: "note" }, el("strong", {}, "Agent: "), h.note) : null;
   const rows = [];
-  h.lines.forEach((l, li) => {
-    rows.push(lineRow(h, i, l, li));
-    for (const c of h.comments.filter((c) => c.line === li)) {
-      rows.push(el("tr", { class: "comment-row" }, el("td", { colspan: "4" }, commentBox(h, c))));
+  const comments = (li) =>
+    h.comments.filter((c) => c.line === li).map((c) => el("tr", { class: "comment-row" }, el("td", { colspan: state.split ? "6" : "4" }, commentBox(h, c))));
+  if (state.split) {
+    // Side by side: a run of removed lines next to the added lines that follow it.
+    let li = 0;
+    while (li < h.lines.length) {
+      const l = h.lines[li];
+      if (l.kind === " " || l.kind === "\\") {
+        rows.push(splitRow(h, i, li, li));
+        rows.push(...comments(li));
+        li++;
+        continue;
+      }
+      const dels = [];
+      const adds = [];
+      while (li < h.lines.length && h.lines[li].kind === "-") dels.push(li++);
+      while (li < h.lines.length && h.lines[li].kind === "+") adds.push(li++);
+      for (let k = 0; k < Math.max(dels.length, adds.length); k++) {
+        rows.push(splitRow(h, i, dels[k], adds[k]));
+        rows.push(...[dels[k], adds[k]].filter((x) => x !== undefined).flatMap(comments));
+      }
     }
-  });
+  } else {
+    h.lines.forEach((l, li) => {
+      rows.push(lineRow(h, i, l, li));
+      rows.push(...comments(li));
+    });
+  }
   const hc = hunkComment(h);
   return el(
     "section",
@@ -383,6 +426,7 @@ function undo() {
 function reload() {
   return guarded(async () => {
     const out = await api("reload", "POST", {});
+    await resync();
     setSummary(out.summary);
     toast(out.dropped ? `Reloaded: ${out.dropped} decision(s) no longer match the code.` : "Reloaded from disk.");
     await openFile(Math.min(Math.max(state.file, 0), out.summary.files.length - 1), 0);
@@ -396,6 +440,7 @@ function confirmSubmit() {
     d.close();
     await guarded(async () => {
       const out = await api("submit", "POST", {});
+      await resync();
       showResult(out.result);
       setSummary(out.summary);
     });
@@ -430,12 +475,144 @@ function showResult(r) {
   for (const e of r.errors) lines.push(`Error: ${e}`);
   if (r.failed.length) lines.push("The decisions on those files are kept as a draft.");
   lines.push("Next: in Claude Code run /revu:feedback; with any other agent, ask it to run `revu feedback`.");
+  const actions = el("p", { class: "actions start" });
   $("view").replaceChildren(
     el("h2", {}, "Review written"),
     ...lines.map((l) => el("p", { class: l.startsWith("Error") ? "error" : "" }, l)),
+    actions,
   );
+  if (r.review) {
+    api(`reviews/${encodeURIComponent(r.review)}`)
+      .then((full) => actions.replaceChildren(copyButton(full.markdown), el("button", { type: "button", class: "btn", onclick: () => showReview(r.review) }, "Show the review")))
+      .catch(() => {});
+  }
   state.data = null;
   state.file = -1;
+}
+
+/** Copy text to the clipboard (127.0.0.1 counts as a secure page, so the API is there). */
+async function copy(text, what = "Report") {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(`${what} copied: paste it anywhere.`);
+  } catch {
+    // Fallback: select it in a text box for ctrl-c.
+    const area = el("textarea", { rows: "16", "aria-label": what, readonly: true });
+    area.value = text;
+    const d = $("editor");
+    d.replaceChildren(el("h2", {}, `${what}: press ctrl-c (cmd-c)`), area, el("p", { class: "actions" }, el("button", { type: "button", class: "btn", onclick: () => d.close() }, "Close")));
+    d.showModal();
+    area.select();
+  }
+}
+
+const copyButton = (text, label = "Copy report") =>
+  el("button", { type: "button", class: "btn primary", title: "the review as Markdown, as the agent reads it", onclick: () => copy(text) }, label);
+
+function ago(t) {
+  const s = Math.max(0, Date.now() / 1000 - t);
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+
+/** Past reviews, newest first: their state and the agent's replies. */
+async function showHistory() {
+  await guarded(async () => {
+    const { reviews } = await api("reviews");
+    state.data = null;
+    state.file = -1;
+    renderFiles();
+    const rows = reviews.map((r) =>
+      el(
+        "tr",
+        {},
+        el("td", {}, el("button", { type: "button", class: "link", onclick: () => showReview(r.id) }, r.id)),
+        el("td", { class: `status ${r.status}` }, r.status),
+        el("td", { class: "dim" }, ago(r.created)),
+        el("td", {}, `✓ ${r.accepted}  ✗ ${r.rejected}  ○ ${r.pending}`),
+        el("td", { class: "dim" }, r.items.length ? `${Object.keys(r.replies).length}/${r.items.length} replied` : ""),
+        el("td", { class: "dim" }, r.changed_files?.length ? `${r.changed_files.length} file(s) changed since` : ""),
+      ),
+    );
+    $("view").replaceChildren(
+      el("h2", {}, "Reviews"),
+      reviews.length ? el("table", { class: "history" }, el("tbody", {}, rows)) : el("p", { class: "dim" }, "No reviews yet."),
+    );
+  });
+}
+
+async function showReview(id) {
+  await guarded(async () => {
+    const r = await api(`reviews/${encodeURIComponent(id)}`);
+    const replies = r.items.map((item, n) =>
+      el(
+        "li",
+        {},
+        el("p", { class: "item" }, item),
+        r.replies[n + 1] ? el("p", { class: "reply" }, el("strong", {}, "Agent: "), r.replies[n + 1]) : el("p", { class: "dim" }, "No reply yet."),
+      ),
+    );
+    const reopen = async () => {
+      await guarded(async () => {
+        const out = await api(`reviews/${encodeURIComponent(id)}/reopen`, "POST", {});
+        toast(`Review ${out.id} is open again (${out.status}): the agent reads it with revu feedback.`);
+        await showReview(id);
+      });
+    };
+    // replaceChildren would print null as text: drop the parts that are not there.
+    const parts = [
+      el(
+        "div",
+        { class: "file-title" },
+        el("h2", {}, `Review ${r.id} `, el("span", { class: "dim" }, `(${r.status}, ${ago(r.created)})`)),
+        copyButton(r.markdown),
+        el("button", { type: "button", class: "btn", onclick: showHistory }, "All reviews"),
+        r.status === "done" ? el("button", { type: "button", class: "btn", onclick: reopen }, "Reopen") : null,
+      ),
+      r.changed_files?.length ? el("p", { class: "dim" }, `Changed since: ${r.changed_files.join(", ")}`) : null,
+      r.items.length ? el("h3", {}, "Items and replies") : null,
+      r.items.length ? el("ol", { class: "items" }, replies) : null,
+      el("h3", {}, "The review as the agent reads it"),
+      el("pre", { class: "markdown" }, r.markdown),
+    ];
+    $("view").replaceChildren(...parts.filter(Boolean));
+  });
+}
+
+/** The next color theme (for this server run; set `theme` in the config to keep one). */
+function cycleTheme() {
+  return guarded(async () => {
+    const t = await api("theme", "POST", {});
+    applyTheme(t);
+    toast(`Theme: ${t.name}`);
+    if (state.file >= 0) await openFile(state.file, state.hunk);
+  });
+}
+
+/** Notice the agent's edits while the page is open, like revu --watch. */
+async function watch() {
+  for (;;) {
+    try {
+      const r = await api(state.fp ? `events?since=${encodeURIComponent(state.fp)}` : "events");
+      if (r.changed) $("changed").hidden = false;
+      state.fp = r.fingerprint;
+    } catch (e) {
+      if (e instanceof ApiError) return;
+      // The server stopped: say so once and stop watching.
+      $("changed").hidden = false;
+      $("changed").textContent = "The revu server stopped. Run revu web again (your draft is kept).";
+      return;
+    }
+  }
+}
+
+async function resync() {
+  $("changed").hidden = true;
+  try {
+    state.fp = (await api("events")).fingerprint;
+  } catch {}
 }
 
 const KEYS = [
@@ -453,6 +630,7 @@ const KEYS = [
     ],
   ],
   ["Comment", [["c", "comment on the hunk or the selected lines"], ["C", "overall note for the agent"]]],
+  ["View", [["s", "side by side / unified"], ["t", "next color theme"], ["i", "past reviews, replies, Copy report"]]],
   ["Review", [["w", "write the review (apply and hand it to the agent)"], ["L", "reload from disk, keeping decisions"]]],
   ["Help", [["? F1", "this help"]]],
 ];
@@ -513,6 +691,12 @@ document.addEventListener("keydown", (e) => {
   else if (k === "z") undo();
   else if (k === "L") reload();
   else if (k === "w") confirmSubmit();
+  else if (k === "s") {
+    state.split = !state.split;
+    store.setItem("revu-split", state.split ? "1" : "");
+    renderFile();
+  } else if (k === "i") showHistory();
+  else if (k === "t") cycleTheme();
   else if (k === "Escape" && state.sel) {
     state.sel = null;
     renderFile();
@@ -527,7 +711,7 @@ document.addEventListener("click", (e) => {
   const hunk = e.target.closest(".hunk");
   if (no && hunk) {
     const hi = Number(hunk.dataset.i);
-    const li = Number(no.parentElement.dataset.li);
+    const li = Number(no.dataset.li ?? no.parentElement.dataset.li);
     if (e.shiftKey && state.sel && state.sel.hunk === hi) state.sel.b = li;
     else state.sel = { hunk: hi, a: li, b: li };
     state.hunk = hi;
@@ -542,6 +726,9 @@ async function start() {
   $("reload").addEventListener("click", reload);
   $("submit").addEventListener("click", confirmSubmit);
   $("helpbtn").addEventListener("click", () => toggleHelp(true));
+  $("history").addEventListener("click", showHistory);
+  $("changed").addEventListener("click", reload);
+  state.split = !!store.getItem("revu-split");
   try {
     token = await login();
     const review = await api("review");
@@ -559,6 +746,8 @@ async function start() {
     else if (review.notice) toast(review.notice);
     if (review.session.files.length) openFile(0);
     else message("No changes to review.");
+    await resync();
+    watch();
   } catch (e) {
     message(e.message, true);
   }

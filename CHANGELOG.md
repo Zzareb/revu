@@ -1,13 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 ### Added
 - `revu export --format html`: the review as one self-contained HTML page (diffs, comments, the agent's replies, light
   and dark) to share or attach to a pull request.
 - `revu export --format json`: the review as a JSON document with a `schema_version`, described by
   `docs/review.schema.json` (`revu export --schema`). Both take `--id` for an earlier review and `-o FILE`.
-- `revu web` (preview): a local web server for the review, on 127.0.0.1 by default, with a single-use launch link,
+- `revu web`: a local web server for the review, on 127.0.0.1 by default, with a single-use launch link,
   a session token, Host and Origin checks and a strict Content-Security-Policy. `--host`, `--port`,
   `--allow-remote` (needed for a non-loopback address) and `--no-open`; defaults under `[web]` in the personal
   config only.
@@ -15,12 +15,14 @@
   files or the rest of a file or review; comments on hunks and lines; the overall note; undo; reload; Write review,
   which applies and records the review as the TUI's `w` does. The draft is shared with the TUI.
 - The TUI and `revu web` take a lock: one interactive review per repository at a time.
+- `revu web` watches the working tree and offers to reload when the agent edits files, shows past reviews with the
+  agent's replies (Reopen puts one back for the agent), has a side by side view (`s`), cycles color themes (`t`), copies a review as Markdown (Copy report), and stops on Ctrl-C or after
+  30 minutes without the page open.
 
 ### Changed
 - `revu mcp` runs its tools in its own process instead of starting `revu ... --json` for each call; the answers are
   the same.
-- Internal: a shared core (`ops`) now does the work of the agent commands for the CLI and MCP, and will serve the
-  coming web UI.
+- Internal: a shared core (`ops`) now does the work of the agent commands for the CLI, MCP and the web UI.
 
 ## 0.7.0
 
