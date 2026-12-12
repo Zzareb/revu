@@ -50,7 +50,7 @@
         "accepted": { "type": "integer", "minimum": 0 },
         "rejected": { "type": "integer", "minimum": 0, "description": "Every rejected hunk: discarded ones and those to improve." },
         "pending": { "type": "integer", "minimum": 0 },
-        "improve": { "type": "integer", "minimum": 0, "description": "Of the rejected hunks, those left in place (not reverted) for the agent to improve. Absent before revu 0.9." }
+        "improve": { "type": "integer", "minimum": 0, "description": "Of the rejected hunks, those left in place (not reverted) for the agent to improve. Absent before revu 0.8.2." }
       },
       "description": "Hunk counts."
     },
