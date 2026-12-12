@@ -5,6 +5,7 @@ pub mod cli;
 pub mod config;
 pub mod diff;
 pub mod draft;
+pub mod export;
 pub mod feedback;
 pub mod highlight;
 pub mod housekeeping;

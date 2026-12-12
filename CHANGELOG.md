@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+- `revu export --format html`: the review as one self-contained HTML page (diffs, comments, the agent's replies, light
+  and dark) to share or attach to a pull request.
+- `revu export --format json`: the review as a JSON document with a `schema_version`, described by
+  `docs/review.schema.json` (`revu export --schema`). Both take `--id` for an earlier review and `-o FILE`.
+
 ### Changed
 - `revu mcp` runs its tools in its own process instead of starting `revu ... --json` for each call; the answers are
   the same.

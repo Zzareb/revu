@@ -81,6 +81,11 @@ its files changed since. `revu feedback --id <id>` prints an earlier review;
 user asks. `--since-review` on any command limits it to what changed since the
 last review was written.
 
+`revu export --format json` prints a review (`--id <id>` for an earlier one)
+as a JSON document with a `schema_version`; `revu export --schema` prints its
+JSON Schema. `revu export --format html -o review.html` saves it as one page
+the user can share. Neither changes the review.
+
 Files matched by `ignore` in `.revu.toml` never show up and are never
 changed; `--no-ignore` shows them.
 
