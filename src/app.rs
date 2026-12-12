@@ -71,6 +71,8 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("a r", "accept / reject hunk, go to next pending"),
             ("u", "reset hunk to pending"),
             ("A R", "accept / reject the whole file"),
+            ("ctrl-a ctrl-r", "accept / reject the rest of the file:"),
+            ("", "pending hunks without a comment"),
             ("", "(file list: a r whole file, A R U its"),
             ("", "whole directory)"),
             ("v", "select lines; then a r u decide only"),
@@ -584,6 +586,20 @@ impl App {
         self.advance(h);
     }
 
+    /// Decide the rest of the current file (pending hunks without a comment), then go on to the next pending hunk.
+    fn decide_rest(&mut self, d: Decision) {
+        self.anchor = None;
+        let n = self.review.decide_rest(self.file, d);
+        let what = if d == Decision::Accept { "accepted" } else { "rejected" };
+        let last = self.review.files[self.file].hunks.len() - 1;
+        self.advance(last);
+        if n == 0 {
+            self.message = Some("Nothing left to decide in this file: commented and decided hunks are kept.".into());
+        } else if self.message.is_none() {
+            self.message = Some(format!("{n} hunk(s) {what}; commented and decided hunks kept."));
+        }
+    }
+
     fn advance(&mut self, from_hunk: usize) {
         match self.review.next_pending(self.file, from_hunk) {
             Some((f, h)) => self.goto_hunk(f, h),
@@ -862,6 +878,10 @@ impl App {
 
     fn normal_key(&mut self, key: KeyEvent, ctrl: bool) -> Option<Exit> {
         self.message = None;
+        if ctrl && matches!(key.code, KeyCode::Char('a') | KeyCode::Char('r')) {
+            self.decide_rest(if key.code == KeyCode::Char('a') { Decision::Accept } else { Decision::Reject });
+            return None;
+        }
         if self.focus == Focus::Files {
             return self.files_key(key);
         }

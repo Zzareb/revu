@@ -163,7 +163,7 @@ pub fn render_items(r: &Review, applied: bool) -> (String, Vec<String>) {
     let mut pending = Vec::new();
     for (fi, f) in r.files.iter().enumerate() {
         for hi in 0..f.hunks.len() {
-            let has_comment = r.comments.range((fi, hi, None)..=(fi, hi, Some(usize::MAX))).next().is_some();
+            let has_comment = r.has_comment(fi, hi);
             let d = r.decisions[fi][hi];
             let lines = r.line_decisions(fi, hi);
             if d == Decision::Reject || (d == Decision::Mixed && lines.contains(&Decision::Reject)) {

@@ -329,3 +329,20 @@ fn plus_shows_more_of_the_file_around_a_hunk() {
     let out = screen(&mut a, 100, 30);
     assert!(!out.contains("line 12"), "{out}");
 }
+
+#[test]
+fn ctrl_a_accepts_the_rest_of_the_file_but_not_the_commented_hunk() {
+    use revu::review::Decision;
+    let d = "diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-a\n+A\n@@ -10 +10 @@\n-b\n+B\n@@ -20 +20 @@\n-c\n+C\n@@ -30 +30 @@\n-d\n+D\n";
+    let mut a = app(d);
+    // Reject the first hunk, then comment on the second.
+    key(&mut a, KeyCode::Char('r'));
+    key(&mut a, KeyCode::Char('c'));
+    typed(&mut a, "rename this");
+    key(&mut a, KeyCode::Enter);
+    ctrl(&mut a, 'a');
+    assert_eq!(a.review.decisions[0], vec![Decision::Reject, Decision::Pending, Decision::Accept, Decision::Accept]);
+    // Nothing left: a second press changes nothing.
+    ctrl(&mut a, 'r');
+    assert_eq!(a.review.decisions[0], vec![Decision::Reject, Decision::Pending, Decision::Accept, Decision::Accept]);
+}
