@@ -8,6 +8,12 @@
 - `revu export --format json`: the review as a JSON document with a `schema_version`, described by
   `docs/review.schema.json` (`revu export --schema`). Both take `--id` for an earlier review and `-o FILE`.
 
+### Changed
+- `revu mcp` runs its tools in its own process instead of starting `revu ... --json` for each call; the answers are
+  the same.
+- Internal: a shared core (`ops`) now does the work of the agent commands for the CLI and MCP, and will serve the
+  coming web UI.
+
 ## 0.7.0
 
 ### Added

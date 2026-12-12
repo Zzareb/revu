@@ -11,6 +11,7 @@ pub mod highlight;
 pub mod housekeeping;
 pub mod mcp;
 pub mod notes;
+pub mod ops;
 pub mod review;
 pub mod stamp;
 pub mod state;
