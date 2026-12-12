@@ -14,6 +14,11 @@
 //! snippets = ["nit: ", "needs a test"]  # Tab in an empty comment inserts the next one
 //! icons = "ascii"                # plain ASCII marks, for fonts without ✓ ✗ ◐
 //!
+//! [web]                          # `revu web` (personal config only, never .revu.toml)
+//! host = "127.0.0.1"             # address to listen on; others need allow_remote
+//! port = 7420                    # 0 or unset: a free port
+//! allow_remote = false           # true: allow a non-loopback host (unencrypted!)
+//!
 //! [colors]                       # override the theme's interface colors
 //! background = "terminal"        # keep the terminal's own background
 //! accent = "#61afef"
@@ -42,6 +47,24 @@ struct Raw {
     icons: Option<Icons>,
     #[serde(default)]
     colors: RawColors,
+    /// Only read from the personal config: a repository file must not open the web server to the network.
+    web: Option<RawWeb>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWeb {
+    host: Option<String>,
+    port: Option<u16>,
+    allow_remote: Option<bool>,
+}
+
+/// `[web]` settings of `revu web`, from `~/.config/revu/config.toml` only.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Web {
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub allow_remote: bool,
 }
 
 /// Marks used in the reviewer: Unicode (✓ ✗ ○ ◐) or plain ASCII (+ x - ~).
@@ -132,6 +155,7 @@ pub struct Config {
     pub colors: Colors,
     /// Something the person should know about the settings in use.
     pub notice: Option<String>,
+    pub web: Web,
     ignore: Option<GlobSet>,
     accept: Option<GlobSet>,
     /// Patterns as written, for messages.
@@ -217,6 +241,11 @@ impl Config {
                 }
             }
         };
+        if repo.web.is_some() {
+            notice = Some(format!("[web] in {FILE} is ignored: set it in ~/.config/revu/config.toml"));
+        }
+        let web = user.web.unwrap_or_default();
+        let web = Web { host: web.host, port: web.port, allow_remote: web.allow_remote.unwrap_or(false) };
         let ignore: Vec<String> = user.ignore.into_iter().chain(repo.ignore).collect();
         let accept: Vec<String> = user.accept.into_iter().chain(repo.accept).collect();
         Ok(Config {
@@ -227,6 +256,7 @@ impl Config {
             icons: repo.icons.or(user.icons).unwrap_or_default(),
             colors: repo.colors.merge(user.colors)?,
             notice,
+            web,
             ignore: globs(&ignore)?,
             accept: globs(&accept)?,
             ignore_patterns: ignore,
